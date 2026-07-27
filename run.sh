@@ -83,12 +83,23 @@ resolve_java_home() {
     fi
   fi
 
-  for home in "/opt/homebrew/opt/openjdk@${REQUIRED_VERSION}" \
-              "/usr/local/opt/openjdk@${REQUIRED_VERSION}" \
-              "/opt/homebrew/opt/openjdk" \
-              "/usr/local/opt/openjdk" \
-              "${HOME}/.local/opt/jdk-${REQUIRED_VERSION}" \
-              "${HOME}/.local/opt/jdk"; do
+  local candidates=(
+    "/opt/homebrew/opt/openjdk@${REQUIRED_VERSION}"
+    "/usr/local/opt/openjdk@${REQUIRED_VERSION}"
+    "/opt/homebrew/opt/openjdk"
+    "/usr/local/opt/openjdk"
+    "${HOME}/.local/opt/jdk-${REQUIRED_VERSION}"
+    "${HOME}/.local/opt/jdk"
+  )
+
+  # Homebrew keeps versioned JDKs keg-only. Accept newer compatible versions
+  # without requiring users to create a system-wide JavaVirtualMachines symlink.
+  shopt -s nullglob
+  candidates+=(/opt/homebrew/opt/openjdk@* /usr/local/opt/openjdk@*)
+  shopt -u nullglob
+
+  local home
+  for home in "${candidates[@]}"; do
     if java_home_ok "${home}"; then
       echo "${home}"
       return 0
@@ -106,7 +117,23 @@ resolve_java_home() {
 }
 
 JAVA_HOME="$(resolve_java_home)" || {
-  echo "Could not find a JDK ${REQUIRED_VERSION}+ installation. Set JAVA_HOME to a compatible JDK." >&2
+  echo "Simjot requires JDK ${REQUIRED_VERSION} or newer." >&2
+  if command -v java >/dev/null 2>&1; then
+    detected_java="$(command -v java)"
+    detected_version="$(java_major_version "${detected_java}")"
+    if [[ -n "${detected_version}" ]]; then
+      echo "Found Java ${detected_version} at ${detected_java}, which is too old." >&2
+    fi
+  fi
+  echo "" >&2
+  if [[ "$(uname)" == "Darwin" ]] && command -v brew >/dev/null 2>&1; then
+    echo "Install a compatible JDK with:" >&2
+    echo "  brew install openjdk" >&2
+    echo "" >&2
+    echo "Then rerun ./run.sh; no JAVA_HOME change is required." >&2
+  else
+    echo "Install a compatible JDK or set JAVA_HOME to its installation directory." >&2
+  fi
   exit 1
 }
 export JAVA_HOME

@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 project(simjot_native C CXX)
 
 option(SIMJOT_NATIVE_BUILD_TESTS "Build native test CLI" ON)
+option(SIMJOT_NATIVE_BUILD_TOOLS "Build standalone native tools" ON)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -55,27 +56,41 @@ elseif(UNIX)
     endif()
 endif()
 
-if (SIMJOT_NATIVE_BUILD_TESTS)
+function(simjot_set_local_rpath target)
+    if(APPLE)
+        set_target_properties(${target} PROPERTIES BUILD_RPATH "@loader_path")
+    elseif(UNIX)
+        set_target_properties(${target} PROPERTIES BUILD_RPATH "\$ORIGIN")
+    endif()
+endfunction()
+
+if(SIMJOT_NATIVE_BUILD_TESTS)
     add_executable(simjot_native_cli tests/simjot_native_cli.c)
     target_link_libraries(simjot_native_cli PRIVATE simjot_native)
     target_include_directories(simjot_native_cli PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    simjot_set_local_rpath(simjot_native_cli)
 
-    if (APPLE)
-        set_target_properties(simjot_native_cli PROPERTIES BUILD_RPATH "@loader_path")
-    elseif(UNIX)
-        set_target_properties(simjot_native_cli PROPERTIES BUILD_RPATH "\$ORIGIN")
-    endif()
+    add_executable(simjot_font_cli tests/font_cli.c)
+    target_link_libraries(simjot_font_cli PRIVATE simjot_native)
+    target_include_directories(simjot_font_cli PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/font"
+    )
+    simjot_set_local_rpath(simjot_font_cli)
 
     enable_testing()
     add_test(NAME simjot_native_cli COMMAND simjot_native_cli)
+    add_test(NAME simjot_font_pipeline COMMAND simjot_font_cli test)
 endif()
 
 # Standalone profiler CLI tool
-add_executable(profiler_cli tests/profiler_cli.c)
-target_include_directories(profiler_cli PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+if(SIMJOT_NATIVE_BUILD_TOOLS)
+    add_executable(profiler_cli tests/profiler_cli.c)
+    target_include_directories(profiler_cli PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
-if(APPLE)
-    target_link_libraries(profiler_cli PRIVATE "-framework CoreFoundation")
+    if(APPLE)
+        target_link_libraries(profiler_cli PRIVATE "-framework CoreFoundation")
+    endif()
+
+    set_target_properties(profiler_cli PROPERTIES OUTPUT_NAME "simjot_profiler")
 endif()
-
-set_target_properties(profiler_cli PROPERTIES OUTPUT_NAME "simjot_profiler")

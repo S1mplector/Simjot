@@ -176,6 +176,18 @@ static void sha256_final(sha256_ctx* ctx, uint8_t hash[]) {
     }
 }
 
+int32_t simjot_sha256_bytes(const uint8_t* data, size_t len, uint8_t* out32) {
+    if (out32 == NULL || (data == NULL && len > 0)) return 0;
+
+    sha256_ctx ctx;
+    sha256_init(&ctx);
+    if (len > 0) {
+        sha256_update(&ctx, data, len);
+    }
+    sha256_final(&ctx, out32);
+    return 1;
+}
+
 int32_t simjot_sha256_file(const char* path, uint8_t* out32) {
     if (path == NULL || out32 == NULL) return 0;
     FILE* f = fopen(path, "rb");

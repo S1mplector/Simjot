@@ -23,22 +23,21 @@ cmake .. -DCMAKE_BUILD_TYPE=Release
 
 # Build
 echo "[2/3] Building..."
-cmake --build . --target profiler_cli -j$(sysctl -n hw.ncpu 2>/dev/null || nproc)
+cmake --build . --target profiler_cli --parallel
 
-# Copy to native directory
-echo "[3/3] Installing..."
+# Verify the build output
+echo "[3/3] Verifying..."
 if [ -f "simjot_profiler" ]; then
-    cp simjot_profiler "${SCRIPT_DIR}/"
     echo ""
     echo "✅ Build complete!"
     echo ""
-    echo "Profiler location: ${SCRIPT_DIR}/simjot_profiler"
+    echo "Profiler location: ${BUILD_DIR}/simjot_profiler"
     echo ""
     echo "Usage:"
-    echo "  ./simjot_profiler -p <pid>           # Profile a process"
-    echo "  ./simjot_profiler -p <pid> -c        # Continuous profiling"
-    echo "  ./simjot_profiler -s                 # Self-test"
-    echo "  ./simjot_profiler -h                 # Help"
+    echo "  ${BUILD_DIR}/simjot_profiler -p <pid>     # Profile a process"
+    echo "  ${BUILD_DIR}/simjot_profiler -p <pid> -c  # Continuous profiling"
+    echo "  ${BUILD_DIR}/simjot_profiler -s           # Self-test"
+    echo "  ${BUILD_DIR}/simjot_profiler -h           # Help"
 else
     echo "❌ Build failed - executable not found"
     exit 1

@@ -484,16 +484,19 @@ int32_t simjot_autocorrect_phrase(const char* word1, const char* word2,
     
     /* Build the phrase */
     char phrase[MAX_WORD_LEN * 2 + 2];
-    int len1 = strlen(word1);
-    int len2 = strlen(word2);
+    size_t len1 = strlen(word1);
+    size_t len2 = strlen(word2);
     
-    if (len1 + len2 + 2 >= sizeof(phrase)) return -1;
+    if (len1 > sizeof(phrase) - 2 ||
+        len2 > sizeof(phrase) - len1 - 2) {
+        return -1;
+    }
     
-    for (int i = 0; i < len1; i++) {
+    for (size_t i = 0; i < len1; i++) {
         phrase[i] = tolower((unsigned char)word1[i]);
     }
     phrase[len1] = ' ';
-    for (int i = 0; i < len2; i++) {
+    for (size_t i = 0; i < len2; i++) {
         phrase[len1 + 1 + i] = tolower((unsigned char)word2[i]);
     }
     phrase[len1 + 1 + len2] = '\0';
@@ -501,10 +504,10 @@ int32_t simjot_autocorrect_phrase(const char* word1, const char* word2,
     /* Look up phrase */
     for (int i = 0; PHRASE_CORRECTIONS[i].wrong != NULL; i++) {
         if (strcmp(phrase, PHRASE_CORRECTIONS[i].wrong) == 0) {
-            int result_len = strlen(PHRASE_CORRECTIONS[i].correct);
-            if (result_len >= output_len) return -1;
+            size_t result_len = strlen(PHRASE_CORRECTIONS[i].correct);
+            if (result_len >= (size_t)output_len) return -1;
             memcpy(output, PHRASE_CORRECTIONS[i].correct, result_len + 1);
-            return result_len;
+            return (int32_t)result_len;
         }
     }
     

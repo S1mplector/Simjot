@@ -225,8 +225,12 @@ cd "${BUILD_DIR}"
 info "Configuring with CMake..."
 CMAKE_ARGS=(
     -DCMAKE_BUILD_TYPE="${BUILD_TYPE}"
-    -DSIMJOT_NATIVE_BUILD_TESTS=ON
 )
+if [[ "${RUN_TESTS}" == true ]]; then
+    CMAKE_ARGS+=("-DSIMJOT_NATIVE_BUILD_TESTS=ON")
+else
+    CMAKE_ARGS+=("-DSIMJOT_NATIVE_BUILD_TESTS=OFF")
+fi
 if [[ "$(uname)" == "Darwin" ]]; then
     export MACOSX_DEPLOYMENT_TARGET="$MACOS_DEPLOYMENT_TARGET"
     CMAKE_ARGS+=("-DCMAKE_OSX_DEPLOYMENT_TARGET=${MACOS_DEPLOYMENT_TARGET}")
@@ -271,15 +275,8 @@ fi
 if [[ "${RUN_TESTS}" == true ]]; then
     echo ""
     info "Running native tests..."
-    if [[ -f "${BUILD_DIR}/simjot_native_cli" ]]; then
-        if "${BUILD_DIR}/simjot_native_cli"; then
-            success "Native tests passed"
-        else
-            warn "Some native tests failed"
-        fi
-    else
-        warn "Test binary not found, skipping tests"
-    fi
+    ctest --test-dir "${BUILD_DIR}" --output-on-failure
+    success "Native tests passed"
 fi
 
 #═══════════════════════════════════════════════════════════════════════════════

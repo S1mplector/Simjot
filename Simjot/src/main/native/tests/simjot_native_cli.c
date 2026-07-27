@@ -145,6 +145,38 @@ int main(void) {
     int32_t nums[] = {1,2,3,4,5,6,7,8,9,10};
     expect_int("simjot_sum_array", simjot_sum_array(nums, 10), 55);
     expect_int("simjot_fib", simjot_fib(20), 6765);
+    expect_int("simjot_text_sentence_count(empty)",
+               simjot_text_sentence_count(""), 0);
+    expect_int("simjot_text_sentence_count(no punctuation)",
+               simjot_text_sentence_count("A sentence without punctuation"), 1);
+    expect_int("simjot_text_sentence_count(two sentences)",
+               simjot_text_sentence_count("First sentence. Second sentence!"), 2);
+
+    void* bloom = simjot_bloom_create(1000, 0.01);
+    if (bloom == NULL) {
+        fprintf(stderr, "[FAIL] simjot_bloom_create\n");
+        failures++;
+    } else {
+        simjot_bloom_add(bloom, "simjot");
+        expect_int("simjot_bloom_test(present)",
+                   simjot_bloom_test(bloom, "simjot"), 1);
+        simjot_bloom_destroy(bloom);
+    }
+    expect_int("simjot_bloom_create(invalid items)",
+               simjot_bloom_create(0, 0.01) == NULL, 1);
+    expect_int("simjot_bloom_create(invalid rate)",
+               simjot_bloom_create(1000, 1.0) == NULL, 1);
+
+    uint8_t byte_hash[32];
+    if (simjot_sha256_bytes((const uint8_t*)"abc", 3, byte_hash)) {
+        char hex[65];
+        bytes_to_hex(byte_hash, sizeof(byte_hash), hex);
+        expect_str("simjot_sha256_bytes", hex,
+                   "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    } else {
+        fprintf(stderr, "[FAIL] simjot_sha256_bytes: call failed\n");
+        failures++;
+    }
 
     expect_int("simjot_count_syllables(hello)", simjot_count_syllables("hello"), 2);
     expect_int("simjot_count_syllables(poetry)", simjot_count_syllables("poetry"), 3);
