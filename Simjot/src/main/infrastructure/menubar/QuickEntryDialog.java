@@ -100,9 +100,9 @@ public class QuickEntryDialog extends JDialog {
         toolbarPanel.setOpaque(false);
         toolbarPanel.setLayout(new BoxLayout(toolbarPanel, BoxLayout.X_AXIS));
         
-        // Close button (back arrow style)
-        ToolbarMenuIconButton closeBtn = new ToolbarMenuIconButton("", "back");
-        closeBtn.setToolTipText("Close (Esc)");
+        // Match the main-menu dock's exit door instead of implying navigation.
+        ToolbarMenuIconButton closeBtn = new ToolbarMenuIconButton("", "saveandexit");
+        closeBtn.setToolTipText("Close Quick Entry (Esc)");
         closeBtn.addActionListener(e -> hideDialog());
         toolbarPanel.add(closeBtn);
         toolbarPanel.add(Box.createHorizontalStrut(12));
