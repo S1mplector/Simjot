@@ -17,12 +17,13 @@
 #include <cctype>
 #include <algorithm>
 #include <vector>
+#include "../internal/cpu_features.h"
 
 #ifdef __SSE2__
 #include <emmintrin.h>
 #endif
 
-#ifdef __AVX2__
+#if SIMJOT_X86_RUNTIME_DISPATCH || defined(__AVX2__)
 #include <immintrin.h>
 #endif
 
@@ -42,37 +43,107 @@ extern "C" {
  */
 static const char* find_byte_sse2(const char* haystack, size_t len, char needle) {
     const __m128i needle_vec = _mm_set1_epi8(needle);
-    
-    // Align to 16 bytes
-    size_t align_offset = (16 - ((uintptr_t)haystack & 15)) & 15;
-    for (size_t i = 0; i < align_offset && i < len; i++) {
-        if (haystack[i] == needle) return haystack + i;
-    }
-    
-    // SIMD search
-    const char* aligned = haystack + align_offset;
-    size_t remaining = len - align_offset;
-    
-    while (remaining >= 16) {
-        __m128i chunk = _mm_load_si128((const __m128i*)aligned);
+
+    size_t offset = 0;
+    while (offset + 16 <= len) {
+        __m128i chunk = _mm_loadu_si128((const __m128i*)(haystack + offset));
         __m128i cmp = _mm_cmpeq_epi8(chunk, needle_vec);
         int mask = _mm_movemask_epi8(cmp);
-        
+
         if (mask != 0) {
             int pos = __builtin_ctz(mask);
-            return aligned + pos;
+            return haystack + offset + pos;
         }
-        
-        aligned += 16;
-        remaining -= 16;
+
+        offset += 16;
     }
-    
+
     // Remainder
-    for (size_t i = 0; i < remaining; i++) {
-        if (aligned[i] == needle) return aligned + i;
+    for (; offset < len; offset++) {
+        if (haystack[offset] == needle) return haystack + offset;
     }
-    
+
     return nullptr;
+}
+
+static const char* find_byte_pair_sse2(
+        const char* haystack, size_t len, char first, char second) {
+    const __m128i first_vec = _mm_set1_epi8(first);
+    const __m128i second_vec = _mm_set1_epi8(second);
+    size_t offset = 0;
+
+    while (offset + 16 <= len) {
+        __m128i chunk = _mm_loadu_si128((const __m128i*)(haystack + offset));
+        __m128i matches = _mm_or_si128(
+            _mm_cmpeq_epi8(chunk, first_vec),
+            _mm_cmpeq_epi8(chunk, second_vec));
+        int mask = _mm_movemask_epi8(matches);
+        if (mask != 0) return haystack + offset + __builtin_ctz(mask);
+        offset += 16;
+    }
+
+    for (; offset < len; offset++) {
+        if (haystack[offset] == first || haystack[offset] == second) {
+            return haystack + offset;
+        }
+    }
+    return nullptr;
+}
+#endif
+
+#if SIMJOT_X86_RUNTIME_DISPATCH || defined(__AVX2__)
+/** Find first occurrence of a byte using AVX2 without raising the baseline ISA. */
+static SIMJOT_TARGET_AVX2 const char* find_byte_avx2(
+        const char* haystack, size_t len, char needle) {
+    const __m256i needle_vec = _mm256_set1_epi8(needle);
+    size_t offset = 0;
+
+    while (offset + 32 <= len) {
+        __m256i chunk = _mm256_loadu_si256((const __m256i*)(haystack + offset));
+        __m256i cmp = _mm256_cmpeq_epi8(chunk, needle_vec);
+        unsigned int mask = (unsigned int)_mm256_movemask_epi8(cmp);
+        if (mask != 0) {
+            return haystack + offset + __builtin_ctz(mask);
+        }
+        offset += 32;
+    }
+
+#ifdef __SSE2__
+    const char* tail = find_byte_sse2(haystack + offset, len - offset, needle);
+    return tail;
+#else
+    const void* tail = memchr(haystack + offset, (unsigned char)needle, len - offset);
+    return static_cast<const char*>(tail);
+#endif
+}
+
+
+static SIMJOT_TARGET_AVX2 const char* find_byte_pair_avx2(
+        const char* haystack, size_t len, char first, char second) {
+    const __m256i first_vec = _mm256_set1_epi8(first);
+    const __m256i second_vec = _mm256_set1_epi8(second);
+    size_t offset = 0;
+
+    while (offset + 32 <= len) {
+        __m256i chunk = _mm256_loadu_si256((const __m256i*)(haystack + offset));
+        __m256i matches = _mm256_or_si256(
+            _mm256_cmpeq_epi8(chunk, first_vec),
+            _mm256_cmpeq_epi8(chunk, second_vec));
+        unsigned int mask = (unsigned int)_mm256_movemask_epi8(matches);
+        if (mask != 0) return haystack + offset + __builtin_ctz(mask);
+        offset += 32;
+    }
+
+#ifdef __SSE2__
+    return find_byte_pair_sse2(haystack + offset, len - offset, first, second);
+#else
+    for (; offset < len; offset++) {
+        if (haystack[offset] == first || haystack[offset] == second) {
+            return haystack + offset;
+        }
+    }
+    return nullptr;
+#endif
 }
 #endif
 
@@ -107,6 +178,39 @@ static const char* find_byte_neon(const char* haystack, size_t len, char needle)
 }
 #endif
 
+static const char* find_byte(const char* haystack, size_t len, char needle) {
+#if SIMJOT_X86_RUNTIME_DISPATCH
+    if (simjot_cpu_supports_avx2()) {
+        return find_byte_avx2(haystack, len, needle);
+    }
+#endif
+#ifdef __SSE2__
+    return find_byte_sse2(haystack, len, needle);
+#elif defined(__ARM_NEON)
+    return find_byte_neon(haystack, len, needle);
+#else
+    return static_cast<const char*>(memchr(haystack, (unsigned char)needle, len));
+#endif
+}
+
+
+static const char* find_byte_pair(
+        const char* haystack, size_t len, char first, char second) {
+#if SIMJOT_X86_RUNTIME_DISPATCH
+    if (simjot_cpu_supports_avx2()) {
+        return find_byte_pair_avx2(haystack, len, first, second);
+    }
+#endif
+#ifdef __SSE2__
+    return find_byte_pair_sse2(haystack, len, first, second);
+#else
+    for (size_t i = 0; i < len; i++) {
+        if (haystack[i] == first || haystack[i] == second) return haystack + i;
+    }
+    return nullptr;
+#endif
+}
+
 /**
  * Fast substring search using SIMD where available.
  * @return Position of first match, or -1 if not found
@@ -118,13 +222,7 @@ int64_t simjot_search_find(const char* haystack, int64_t haystack_len,
     
     // Single char optimization
     if (needle_len == 1) {
-#ifdef __SSE2__
-        const char* found = find_byte_sse2(haystack, haystack_len, needle[0]);
-#elif defined(__ARM_NEON)
-        const char* found = find_byte_neon(haystack, haystack_len, needle[0]);
-#else
-        const char* found = (const char*)memchr(haystack, needle[0], haystack_len);
-#endif
+        const char* found = find_byte(haystack, (size_t)haystack_len, needle[0]);
         return found ? (found - haystack) : -1;
     }
     
@@ -134,13 +232,7 @@ int64_t simjot_search_find(const char* haystack, int64_t haystack_len,
     const char* end = haystack + haystack_len - needle_len + 1;
     
     while (pos < end) {
-#ifdef __SSE2__
-        const char* found = find_byte_sse2(pos, end - pos, first);
-#elif defined(__ARM_NEON)
-        const char* found = find_byte_neon(pos, end - pos, first);
-#else
-        const char* found = (const char*)memchr(pos, first, end - pos);
-#endif
+        const char* found = find_byte(pos, (size_t)(end - pos), first);
         
         if (!found) return -1;
         
@@ -161,35 +253,30 @@ int64_t simjot_search_find_ci(const char* haystack, int64_t haystack_len,
                               const char* needle, int64_t needle_len) {
     if (!haystack || !needle || haystack_len <= 0 || needle_len <= 0) return -1;
     if (needle_len > haystack_len) return -1;
-    
-    // Create lowercase needle
-    char* lower_needle = (char*)malloc(needle_len + 1);
-    if (!lower_needle) return -1;
-    
-    for (int64_t i = 0; i < needle_len; i++) {
-        lower_needle[i] = (char)tolower((unsigned char)needle[i]);
-    }
-    lower_needle[needle_len] = '\0';
-    
-    char first_lower = lower_needle[0];
+
+    char first_lower = (char)tolower((unsigned char)needle[0]);
     char first_upper = (char)toupper((unsigned char)needle[0]);
-    
-    for (int64_t i = 0; i <= haystack_len - needle_len; i++) {
-        char c = haystack[i];
-        if (c == first_lower || c == first_upper) {
-            bool match = true;
-            for (int64_t j = 1; j < needle_len && match; j++) {
-                char h = (char)tolower((unsigned char)haystack[i + j]);
-                if (h != lower_needle[j]) match = false;
-            }
-            if (match) {
-                free(lower_needle);
-                return i;
+
+    const char* pos = haystack;
+    const char* end = haystack + haystack_len - needle_len + 1;
+    while (pos < end) {
+        const char* found = find_byte_pair(
+            pos, (size_t)(end - pos), first_lower, first_upper);
+        if (!found) return -1;
+
+        bool match = true;
+        for (int64_t j = 1; j < needle_len; j++) {
+            unsigned char h = (unsigned char)found[j];
+            unsigned char n = (unsigned char)needle[j];
+            if (tolower(h) != tolower(n)) {
+                match = false;
+                break;
             }
         }
+        if (match) return found - haystack;
+        pos = found + 1;
     }
-    
-    free(lower_needle);
+
     return -1;
 }
 

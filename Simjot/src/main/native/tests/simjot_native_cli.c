@@ -155,6 +155,32 @@ int main(void) {
     int32_t nums[] = {1,2,3,4,5,6,7,8,9,10};
     expect_int("simjot_sum_array", simjot_sum_array(nums, 10), 55);
     expect_int("simjot_fib", simjot_fib(20), 6765);
+
+    /* Exercise short, unaligned, and AVX2-sized search inputs. */
+    char search_data[129];
+    memset(search_data, 'a', sizeof(search_data));
+    search_data[95] = 'x';
+    search_data[128] = '\0';
+    expect_int("simjot_search_find(short unaligned miss)",
+               simjot_search_find(search_data + 1, 3, "z", 1), -1);
+    expect_int("simjot_search_find(vector hit)",
+               simjot_search_find(search_data, 128, "x", 1), 95);
+    expect_int("simjot_search_find(substring)",
+               simjot_search_find("smooth mood chart", 17, "mood", 4), 7);
+    expect_int("simjot_search_find_ci(vector hit)",
+               simjot_search_find_ci(search_data, 128, "X", 1), 95);
+    expect_int("simjot_search_find_ci(substring)",
+               simjot_search_find_ci("Smooth Mood Chart", 17, "mOoD", 4), 7);
+
+    int32_t simd_level = simjot_simd_support_level();
+    if (simd_level >= 0 && simd_level <= 4) {
+        printf("[OK] simjot_simd_support_level (%d)\n", simd_level);
+    } else {
+        fprintf(stderr, "[FAIL] simjot_simd_support_level: %d\n", simd_level);
+        failures++;
+    }
+    expect_int("simjot_simd_sum_i32", simjot_simd_sum_i32(nums, 10), 55);
+
     expect_int("simjot_text_sentence_count(empty)",
                simjot_text_sentence_count(""), 0);
     expect_int("simjot_text_sentence_count(no punctuation)",
@@ -365,7 +391,7 @@ int main(void) {
         char subdir_path[96];
         snprintf(file_path, sizeof(file_path), "%s/%s", dir_path, "alpha.txt");
         snprintf(subdir_path, sizeof(subdir_path), "%s/%s", dir_path, "subdir");
-        if (!write_file(file_path, "x")) {
+        if (!write_file(file_path, "Alpha mood payload")) {
             fprintf(stderr, "[FAIL] write temp file for list dir test\n");
             failures++;
         }
@@ -428,6 +454,22 @@ int main(void) {
                 failures++;
             }
             free(meta);
+        }
+
+        uint8_t search_output[8192];
+        int32_t search_count = simjot_search_batch(
+            "MOOD", dir_path, ".note, .txt", 4,
+            search_output, (int32_t)sizeof(search_output));
+        int32_t serialized_count = 0;
+        if (search_count == 1) {
+            memcpy(&serialized_count, search_output, sizeof(serialized_count));
+        }
+        if (search_count == 1 && serialized_count == 1) {
+            printf("[OK] simjot_search_batch case-insensitive search\n");
+        } else {
+            fprintf(stderr, "[FAIL] simjot_search_batch: %d/%d\n",
+                    search_count, serialized_count);
+            failures++;
         }
 
         remove(file_path);
