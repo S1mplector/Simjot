@@ -14,13 +14,17 @@ import java.awt.MenuItem;
 import java.awt.PopupMenu;
 import java.awt.SystemTray;
 import java.awt.TrayIcon;
+import java.awt.Window;
+import java.awt.image.BaseMultiResolutionImage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
 import javax.swing.SwingUtilities;
 
 import main.infrastructure.io.IoLog;
+import main.ui.app.JournalApp;
 
 /**
  * Menu bar service using Java's built-in SystemTray API.
@@ -95,61 +99,58 @@ public final class MenuBarService {
     }
     
     private Image loadTrayIcon() {
-        return createVectorSIcon();
+        return new BaseMultiResolutionImage(
+                createPenNibIcon(18),
+                createPenNibIcon(36));
     }
     
-    private Image createVectorSIcon() {
-        // Create a crisp 18x18 vector-style "S" icon for the menu bar
-        int size = 18;
+    private Image createPenNibIcon(int size) {
         java.awt.image.BufferedImage img = new java.awt.image.BufferedImage(size, size, java.awt.image.BufferedImage.TYPE_INT_ARGB);
         java.awt.Graphics2D g2 = img.createGraphics();
         
-        // High-quality rendering
         g2.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON);
-        g2.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING, java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+        g2.setRenderingHint(java.awt.RenderingHints.KEY_RENDERING, java.awt.RenderingHints.VALUE_RENDER_QUALITY);
         g2.setRenderingHint(java.awt.RenderingHints.KEY_STROKE_CONTROL, java.awt.RenderingHints.VALUE_STROKE_PURE);
-        
-        // Draw a stylish "S" using paths for crisp vector look
-        java.awt.geom.Path2D.Float sPath = new java.awt.geom.Path2D.Float();
-        
-        // Elegant S curve - top arc curves right, bottom arc curves left
-        float cx = size / 2f;
-        float cy = size / 2f;
-        float w = size * 0.6f;
-        float h = size * 0.8f;
-        
-        // Start from top-right, curve down to middle, then curve to bottom-left
-        sPath.moveTo(cx + w * 0.35f, cy - h * 0.35f);
-        // Top arc (curving left)
-        sPath.curveTo(
-            cx + w * 0.35f, cy - h * 0.48f,  // control 1
-            cx - w * 0.1f, cy - h * 0.5f,    // control 2
-            cx - w * 0.35f, cy - h * 0.32f   // end top-left
-        );
-        // Middle connection curving to center
-        sPath.curveTo(
-            cx - w * 0.45f, cy - h * 0.15f,  // control 1
-            cx - w * 0.3f, cy + h * 0.05f,   // control 2
-            cx, cy                            // center
-        );
-        // Bottom arc (curving right)
-        sPath.curveTo(
-            cx + w * 0.3f, cy - h * 0.05f,   // control 1
-            cx + w * 0.45f, cy + h * 0.15f,  // control 2
-            cx + w * 0.35f, cy + h * 0.32f   // right side
-        );
-        // Finish at bottom-left
-        sPath.curveTo(
-            cx + w * 0.1f, cy + h * 0.5f,    // control 1
-            cx - w * 0.35f, cy + h * 0.48f,  // control 2
-            cx - w * 0.35f, cy + h * 0.35f   // end bottom-left
-        );
-        
-        // Draw the S with a nice stroke
-        g2.setColor(java.awt.Color.WHITE); // White for menu bar visibility
-        g2.setStroke(new java.awt.BasicStroke(2.2f, java.awt.BasicStroke.CAP_ROUND, java.awt.BasicStroke.JOIN_ROUND));
-        g2.draw(sPath);
-        
+
+        float unit = size / 18.0f;
+        java.awt.geom.Path2D.Float nib = new java.awt.geom.Path2D.Float();
+        nib.moveTo(9.0f * unit, 1.2f * unit);
+        nib.lineTo(15.2f * unit, 7.0f * unit);
+        nib.lineTo(11.2f * unit, 14.2f * unit);
+        nib.lineTo(9.0f * unit, 16.8f * unit);
+        nib.lineTo(6.8f * unit, 14.2f * unit);
+        nib.lineTo(2.8f * unit, 7.0f * unit);
+        nib.closePath();
+
+        g2.setColor(new java.awt.Color(245, 245, 245));
+        g2.fill(nib);
+        g2.setColor(new java.awt.Color(35, 35, 35));
+        g2.setStroke(new java.awt.BasicStroke(1.15f * unit,
+                java.awt.BasicStroke.CAP_ROUND,
+                java.awt.BasicStroke.JOIN_ROUND));
+        g2.draw(nib);
+
+        float hole = 2.15f * unit;
+        g2.fill(new java.awt.geom.Ellipse2D.Float(
+                9.0f * unit - hole / 2.0f,
+                7.2f * unit - hole / 2.0f,
+                hole,
+                hole));
+        g2.draw(new java.awt.geom.Line2D.Float(
+                9.0f * unit, 8.25f * unit,
+                9.0f * unit, 15.0f * unit));
+
+        g2.setColor(new java.awt.Color(245, 245, 245));
+        g2.setStroke(new java.awt.BasicStroke(1.0f * unit,
+                java.awt.BasicStroke.CAP_ROUND,
+                java.awt.BasicStroke.JOIN_ROUND));
+        g2.draw(new java.awt.geom.Line2D.Float(
+                5.6f * unit, 5.7f * unit,
+                9.0f * unit, 2.6f * unit));
+        g2.draw(new java.awt.geom.Line2D.Float(
+                12.4f * unit, 5.7f * unit,
+                9.0f * unit, 2.6f * unit));
+
         g2.dispose();
         return img;
     }
@@ -166,12 +167,32 @@ public final class MenuBarService {
         MenuItem openSimjotItem = new MenuItem("Open Simjot");
         openSimjotItem.addActionListener(e -> bringAppToFront());
         popup.add(openSimjotItem);
+
+        MenuItem homeItem = new MenuItem("Home");
+        homeItem.addActionListener(e -> openCard(JournalApp.MAIN_MENU));
+        popup.add(homeItem);
+
+        MenuItem notebooksItem = new MenuItem("Notebooks");
+        notebooksItem.addActionListener(e -> openCard(JournalApp.NOTEBOOK_MANAGER));
+        popup.add(notebooksItem);
+
+        MenuItem searchItem = new MenuItem("Search...");
+        searchItem.addActionListener(e -> withJournalApp(JournalApp::showGlobalSearch));
+        popup.add(searchItem);
+
+        MenuItem settingsItem = new MenuItem("Settings...");
+        settingsItem.addActionListener(e -> openCard(JournalApp.SETTINGS));
+        popup.add(settingsItem);
         
         popup.addSeparator();
         
-        MenuItem exitItem = new MenuItem("Hide Tray Icon");
-        exitItem.addActionListener(e -> shutdown());
-        popup.add(exitItem);
+        MenuItem hideIconItem = new MenuItem("Hide Menu Bar Icon");
+        hideIconItem.addActionListener(e -> shutdown());
+        popup.add(hideIconItem);
+
+        MenuItem quitItem = new MenuItem("Quit Simjot");
+        quitItem.addActionListener(e -> withJournalApp(JournalApp::exitGracefully));
+        popup.add(quitItem);
         
         return popup;
     }
@@ -186,17 +207,37 @@ public final class MenuBarService {
     }
     
     private void bringAppToFront() {
-        // Find and activate the main Simjot window
+        withJournalApp(app -> {});
+    }
+
+    private void openCard(String cardName) {
+        withJournalApp(app -> app.switchCard(cardName));
+    }
+
+    private void withJournalApp(Consumer<JournalApp> action) {
         SwingUtilities.invokeLater(() -> {
-            for (java.awt.Window window : java.awt.Window.getWindows()) {
-                if (window instanceof javax.swing.JFrame) {
-                    window.setVisible(true);
-                    window.toFront();
-                    window.requestFocus();
-                    break;
-                }
+            JournalApp app = findJournalApp();
+            if (app == null) {
+                IoLog.warn("menubar", "No active Simjot window was found", null);
+                return;
             }
+            if ((app.getExtendedState() & javax.swing.JFrame.ICONIFIED) != 0) {
+                app.setExtendedState(javax.swing.JFrame.NORMAL);
+            }
+            app.setVisible(true);
+            app.toFront();
+            app.requestFocus();
+            action.accept(app);
         });
+    }
+
+    private JournalApp findJournalApp() {
+        for (Window window : Window.getWindows()) {
+            if (window instanceof JournalApp app) {
+                return app;
+            }
+        }
+        return null;
     }
     
     public synchronized void shutdown() {

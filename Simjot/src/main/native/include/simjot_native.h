@@ -9,6 +9,7 @@
 #ifndef SIMJOT_NATIVE_H
 #define SIMJOT_NATIVE_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -21,6 +22,7 @@ int64_t simjot_sum_array(const int32_t* arr, int32_t len);
 int64_t simjot_fib(int32_t n);
 
 int32_t simjot_sha256_file(const char* path, uint8_t* out32);
+int32_t simjot_sha256_bytes(const uint8_t* data, size_t len, uint8_t* out32);
 int32_t simjot_perf_snapshot(uint8_t* out, int32_t out_len);
 int32_t simjot_binary_health(const char* path, uint8_t* out, int32_t out_len);
 

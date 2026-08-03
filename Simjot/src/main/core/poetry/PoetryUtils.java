@@ -55,6 +55,15 @@ import main.infrastructure.ffi.NativeAccess;
  * @since 1.0.0
  */
 public final class PoetryUtils {
+
+    /**
+     * Quality of the rhyme between two distinct words.
+     */
+    public enum RhymeMatch {
+        EXACT,
+        NEAR,
+        NONE
+    }
     
     /**
      * Regular expression pattern for matching vowel groups in words.
@@ -356,13 +365,10 @@ public final class PoetryUtils {
     public static boolean rhymes(String word1, String word2) {
         if (word1 == null || word2 == null) return false;
         if (word1.equalsIgnoreCase(word2)) return false;
-        
-        // Try Haskell implementation first
-        if (NativeAccess.hasHaskellPoetrySupport()) {
-            return NativeAccess.hsCheckRhyme(word1, word2);
-        }
-        
-        // Fallback to key comparison
+
+        // Compare exact keys regardless of the active backend. The Haskell
+        // boolean helper also accepts similar endings, which is near-rhyme
+        // behavior rather than the exact-rhyme contract of this method.
         String key1 = rhymeKey(word1);
         String key2 = rhymeKey(word2);
         return key1 != null && key1.equals(key2);
@@ -385,6 +391,22 @@ public final class PoetryUtils {
         return key1 != null && key2 != null && 
                (key1.equals(key2) || shareEnding(key1, key2, 2)) &&
                !word1.equalsIgnoreCase(word2);
+    }
+
+    /**
+     * Classifies two distinct words for authoring feedback.
+     *
+     * @return exact, near/slant, or no rhyme
+     */
+    public static RhymeMatch classifyRhyme(String word1, String word2) {
+        if (word1 == null || word2 == null ||
+                word1.isBlank() || word2.isBlank() ||
+                word1.equalsIgnoreCase(word2)) {
+            return RhymeMatch.NONE;
+        }
+        if (rhymes(word1, word2)) return RhymeMatch.EXACT;
+        if (nearRhymes(word1, word2)) return RhymeMatch.NEAR;
+        return RhymeMatch.NONE;
     }
     
     /**

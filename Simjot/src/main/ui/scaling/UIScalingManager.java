@@ -74,14 +74,19 @@ public final class UIScalingManager {
         float scale = (userScale > 0 && userScale != 1.0f) ? userScale : detectSystemScale();
         scale = normalizeScale(scale);
 
-        // Set JVM properties that various subsystems might check
+        // Let AWT choose the native per-display backing scale. Pinning
+        // sun.java2d.uiScale to the detected Retina scale disables Java's
+        // per-monitor handling and encourages logical-size bitmap upscaling.
         System.setProperty("sun.java2d.uiScale.enabled", "true");
-        System.setProperty("sun.java2d.uiScale", String.valueOf(scale));
         System.setProperty("sun.java2d.dpiaware", "true");
 
-        // For JavaFX if present
-        System.setProperty("glass.gtk.uiScale", String.valueOf(scale));
-        System.setProperty("glass.win.uiScale", String.valueOf(scale));
+        // An explicit preference is a user override, not display detection.
+        // Retain the JVM hint for newly created surfaces in that case.
+        if (userScale > 0 && userScale != 1.0f) {
+            System.setProperty("sun.java2d.uiScale", String.valueOf(scale));
+            System.setProperty("glass.gtk.uiScale", String.valueOf(scale));
+            System.setProperty("glass.win.uiScale", String.valueOf(scale));
+        }
 
         detectedScale = scale;
         initialized = true;
@@ -156,9 +161,11 @@ public final class UIScalingManager {
         System.out.println("[UIScaling] Updating scale to " + scale + "x");
         detectedScale = scale;
 
-        // Update properties so newly created components respect the new scale
+        // Java2D's backing scale is fixed when its graphics environment starts.
+        // Runtime changes are handled through UI defaults and component layout;
+        // changing sun.java2d.uiScale here would only leave a misleading value
+        // for code that reads the property later.
         try {
-            System.setProperty("sun.java2d.uiScale", String.valueOf(scale));
             System.setProperty("glass.gtk.uiScale", String.valueOf(scale));
             System.setProperty("glass.win.uiScale", String.valueOf(scale));
         } catch (Throwable ignored) {}

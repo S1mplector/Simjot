@@ -52,7 +52,9 @@ public final class CustomFontRenderer {
         }
         
         // Check cache
-        String cacheKey = font.getName() + "_" + font.getModifiedTimestamp() + "_" + glyph.getCodepoint() + "_" + size;
+        String cacheKey = font.getName() + "_" + font.getModifiedTimestamp() + "_"
+                + glyph.getCodepoint() + "_" + size + "_os" + oversample
+                + "_aa" + antialiasing;
         BufferedImage cached = cache.getGlyphImage(cacheKey);
         if (cached != null) {
             return colorize(cached, color);
@@ -244,6 +246,9 @@ public final class CustomFontRenderer {
         if (font == null || text == null || text.isEmpty()) return;
         
         float scale = (float) size / font.getEmSize();
+        double backingScale = resolveBackingScale(g2);
+        int rasterSize = Math.max(size, (int) Math.round(size * backingScale));
+        double rasterScale = (double) rasterSize / size;
         float cursorX = x;
         boolean nativeAvailable = NativeFontSupport.isAvailable();
         Float nativeAscender = nativeAvailable ? NativeFontSupport.getAscender(font, size) : null;
@@ -256,15 +261,18 @@ public final class CustomFontRenderer {
             CustomGlyph glyph = font.getGlyph(cp);
             
             if (glyph != null && glyph.isDefined()) {
-                BufferedImage img = renderGlyph(font, glyph, size, color);
+                BufferedImage img = renderGlyph(font, glyph, rasterSize, color);
                 if (img != null) {
                     float[] bounds = nativeAvailable ? NativeFontSupport.getGlyphBounds(font, cp) : null;
                     if (bounds == null) {
                         bounds = glyph.getBounds();
                     }
-                    int drawX = (int) (cursorX + bounds[0] * scale);
-                    int drawY = (int) (y - ascender + bounds[1] * scale);
-                    g2.drawImage(img, drawX, drawY, null);
+                    double drawX = cursorX + bounds[0] * scale;
+                    double drawY = y - ascender + bounds[1] * scale;
+                    AffineTransform imageTransform = new AffineTransform();
+                    imageTransform.translate(drawX, drawY);
+                    imageTransform.scale(1.0 / rasterScale, 1.0 / rasterScale);
+                    g2.drawImage(img, imageTransform, null);
                 }
                 Float advance = nativeAvailable ? NativeFontSupport.getGlyphAdvance(font, cp) : null;
                 float advanceValue = (advance != null && advance > 0.0f) ? advance : glyph.getAdvanceWidth();
@@ -274,6 +282,28 @@ public final class CustomFontRenderer {
                 cursorX += font.getEmSize() * 0.6f * scale;
             }
         }
+    }
+
+    /**
+     * Returns the physical-pixel scale of the current Java2D target. Custom
+     * glyphs are raster images, so rendering them at logical size causes AWT to
+     * stretch them on Retina/HiDPI displays. Keeping this separate from the UI
+     * scale preserves layout metrics while producing one glyph pixel per
+     * backing-store pixel.
+     */
+    private static double resolveBackingScale(Graphics2D g2) {
+        if (g2 == null) return 1.0;
+        try {
+            AffineTransform transform = g2.getTransform();
+            double scaleX = Math.hypot(transform.getScaleX(), transform.getShearY());
+            double scaleY = Math.hypot(transform.getShearX(), transform.getScaleY());
+            double scale = Math.max(scaleX, scaleY);
+            if (Double.isFinite(scale)) {
+                return Math.max(1.0, Math.min(4.0, scale));
+            }
+        } catch (Throwable ignored) {
+        }
+        return 1.0;
     }
     
     public BufferedImage renderText(CustomFont font, String text, int size, Color color, Color background) {

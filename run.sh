@@ -83,12 +83,23 @@ resolve_java_home() {
     fi
   fi
 
-  for home in "/opt/homebrew/opt/openjdk@${REQUIRED_VERSION}" \
-              "/usr/local/opt/openjdk@${REQUIRED_VERSION}" \
-              "/opt/homebrew/opt/openjdk" \
-              "/usr/local/opt/openjdk" \
-              "${HOME}/.local/opt/jdk-${REQUIRED_VERSION}" \
-              "${HOME}/.local/opt/jdk"; do
+  local candidates=(
+    "/opt/homebrew/opt/openjdk@${REQUIRED_VERSION}"
+    "/usr/local/opt/openjdk@${REQUIRED_VERSION}"
+    "/opt/homebrew/opt/openjdk"
+    "/usr/local/opt/openjdk"
+    "${HOME}/.local/opt/jdk-${REQUIRED_VERSION}"
+    "${HOME}/.local/opt/jdk"
+  )
+
+  # Homebrew keeps versioned JDKs keg-only. Accept newer compatible versions
+  # without requiring users to create a system-wide JavaVirtualMachines symlink.
+  shopt -s nullglob
+  candidates+=(/opt/homebrew/opt/openjdk@* /usr/local/opt/openjdk@*)
+  shopt -u nullglob
+
+  local home
+  for home in "${candidates[@]}"; do
     if java_home_ok "${home}"; then
       echo "${home}"
       return 0
@@ -106,7 +117,23 @@ resolve_java_home() {
 }
 
 JAVA_HOME="$(resolve_java_home)" || {
-  echo "Could not find a JDK ${REQUIRED_VERSION}+ installation. Set JAVA_HOME to a compatible JDK." >&2
+  echo "Simjot requires JDK ${REQUIRED_VERSION} or newer." >&2
+  if command -v java >/dev/null 2>&1; then
+    detected_java="$(command -v java)"
+    detected_version="$(java_major_version "${detected_java}")"
+    if [[ -n "${detected_version}" ]]; then
+      echo "Found Java ${detected_version} at ${detected_java}, which is too old." >&2
+    fi
+  fi
+  echo "" >&2
+  if [[ "$(uname)" == "Darwin" ]] && command -v brew >/dev/null 2>&1; then
+    echo "Install a compatible JDK with:" >&2
+    echo "  brew install openjdk" >&2
+    echo "" >&2
+    echo "Then rerun ./run.sh; no JAVA_HOME change is required." >&2
+  else
+    echo "Install a compatible JDK or set JAVA_HOME to its installation directory." >&2
+  fi
   exit 1
 }
 export JAVA_HOME
@@ -175,13 +202,32 @@ if [[ "${USE_NATIVE}" == true ]]; then
   fi
 fi
 
-shopt -s nullglob
-jars=( "${PROJECT_DIR}"/target/Simjot-*.jar )
-shopt -u nullglob
-JAR_PATH=""
-if [[ ${#jars[@]} -gt 0 ]]; then
-  JAR_PATH="$(ls -t "${PROJECT_DIR}"/target/Simjot-*.jar | head -n 1)"
-fi
+is_valid_jar() {
+  local jar_path="$1"
+  [[ -s "${jar_path}" ]] || return 1
+  "${JAVA_HOME}/bin/jar" tf "${jar_path}" >/dev/null 2>&1
+}
+
+find_latest_valid_jar() {
+  local candidate
+  local latest=""
+
+  shopt -s nullglob
+  local candidates=( "${PROJECT_DIR}"/target/Simjot-*.jar )
+  shopt -u nullglob
+
+  for candidate in "${candidates[@]}"; do
+    if is_valid_jar "${candidate}" && { [[ -z "${latest}" ]] || [[ "${candidate}" -nt "${latest}" ]]; }; then
+      latest="${candidate}"
+    fi
+  done
+
+  if [[ -n "${latest}" ]]; then
+    echo "${latest}"
+  fi
+}
+
+JAR_PATH="$(find_latest_valid_jar)"
 
 SHOULD_BUILD=false
 case "${BUILD_MODE}" in
@@ -208,17 +254,17 @@ if [[ "${SHOULD_BUILD}" == true ]]; then
   }
   echo "Building Simjot with JDK ${REQUIRED_VERSION}+..."
   "${MAVEN_CMD}" -f "${POM_FILE}" -DskipTests package
-  JAR_PATH="$(ls -t "${PROJECT_DIR}"/target/Simjot-*.jar | head -n 1)"
+  JAR_PATH="$(find_latest_valid_jar)"
 fi
 
 if [[ "${BUILD_MODE}" == "skip" && -z "${JAR_PATH}" ]]; then
-  echo "No built Simjot jar was found in ${PROJECT_DIR}/target while --no-build was requested." >&2
+  echo "No valid Simjot jar was found in ${PROJECT_DIR}/target while --no-build was requested." >&2
   echo "Run ./run.sh --build after installing Maven 3.8+." >&2
   exit 1
 fi
 
-if [[ -z "${JAR_PATH}" || ! -f "${JAR_PATH}" ]]; then
-  echo "Unable to locate the built Simjot jar in ${PROJECT_DIR}/target." >&2
+if [[ -z "${JAR_PATH}" ]]; then
+  echo "Unable to locate a valid built Simjot jar in ${PROJECT_DIR}/target." >&2
   exit 1
 fi
 

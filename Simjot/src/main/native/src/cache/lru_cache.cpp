@@ -401,7 +401,7 @@ struct BloomFilter {
 static uint64_t bloom_hash(const char* str, int32_t seed) {
     uint64_t h = seed * 0x9e3779b97f4a7c15ULL;
     for (const char* p = str; *p; p++) {
-        h ^= *p;
+        h ^= static_cast<unsigned char>(*p);
         h *= 0x85ebca6b;
         h ^= h >> 13;
     }
@@ -418,11 +418,18 @@ void* simjot_bloom_create(int32_t expected_items, double false_positive_rate) {
         return nullptr;
     }
     
-    // Calculate optimal size
-    double ln2 = 0.693147;
-    double ln_fpr = -log(false_positive_rate);
-    size_t bit_count = (size_t)(-1.44 * expected_items * log(false_positive_rate) / (ln2 * ln2));
-    int32_t hash_count = (int32_t)(bit_count / expected_items * ln2);
+    // m = -n * ln(p) / ln(2)^2, k = (m / n) * ln(2)
+    constexpr double ln2 = 0.6931471805599453;
+    const double optimal_bits =
+        -static_cast<double>(expected_items) * std::log(false_positive_rate) / (ln2 * ln2);
+    if (!std::isfinite(optimal_bits) ||
+        optimal_bits > static_cast<double>(SIZE_MAX - 63)) {
+        return nullptr;
+    }
+
+    size_t bit_count = static_cast<size_t>(std::ceil(optimal_bits));
+    int32_t hash_count = static_cast<int32_t>(std::round(
+        (static_cast<double>(bit_count) / static_cast<double>(expected_items)) * ln2));
     
     if (hash_count < 1) hash_count = 1;
     if (hash_count > 16) hash_count = 16;

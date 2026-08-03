@@ -759,7 +759,7 @@ public class PoemPanel extends AbstractEditorPanel {
 
         RoundedToggleButton guidedToggle = new RoundedToggleButton("Guided");
         guidedToggle.setPreferredSize(new Dimension(100, 28));
-        guidedToggle.setToolTipText("Highlight rhyme targets and form cues");
+        guidedToggle.setToolTipText("Show live syllable targets and rhyme-match feedback");
         guidedToggle.addActionListener(e -> setGuidedMode(guidedToggle.isSelected()));
         row.add(guidedToggle);
 
@@ -980,13 +980,31 @@ public class PoemPanel extends AbstractEditorPanel {
         int targetSyllables = targetSyllablesFor(guidedFormConfig, lineOrdinal);
         char rhymeLetter = rhymeLetterFor(guidedFormConfig, lineOrdinal);
         List<Integer> rhymeLines = new ArrayList<>();
+        String rhymeAnchorWord = null;
+        int rhymeAnchorLine = -1;
         String lineText = getLineText(text, caretLine);
+        String currentEndWord = PoetryUtils.endWord(lineText);
         int currentSyllables = 0;
         try {
             if (lineText != null && !lineText.isBlank()) {
                 currentSyllables = PoetryUtils.countSyllablesInLine(lineText);
             }
         } catch (Throwable ignored) {}
+
+        if (rhymeLetter != 0) {
+            for (int i = 0; i < lineOrdinal && i < state.contentLineToTextLine.size(); i++) {
+                if (rhymeLetterFor(guidedFormConfig, i) != rhymeLetter) continue;
+                String candidate = PoetryUtils.endWord(
+                        getLineText(text, state.contentLineToTextLine.get(i)));
+                if (candidate != null && !candidate.isBlank()) {
+                    rhymeAnchorWord = candidate;
+                    rhymeAnchorLine = i + 1;
+                }
+            }
+        }
+        PoetryUtils.RhymeMatch rhymeMatch = rhymeAnchorWord == null
+                ? PoetryUtils.RhymeMatch.NONE
+                : PoetryUtils.classifyRhyme(currentEndWord, rhymeAnchorWord);
         
         try {
             int[] lineBounds = getLineBounds(text, caretLine);
@@ -995,7 +1013,8 @@ public class PoemPanel extends AbstractEditorPanel {
                 int end = lineBounds[1];
                 if (start == end && start < text.length()) end = start + 1;
                 if (end > start) {
-                    String badge = buildGuideBadge(targetSyllables, rhymeLetter, currentSyllables);
+                    String badge = buildGuideBadge(targetSyllables, rhymeLetter, currentSyllables,
+                            rhymeAnchorWord != null, currentEndWord, rhymeMatch);
                     Color accent = rhymeLetter != 0 ? colorForRhymeLetter(rhymeLetter) : guidedLineBaseColor;
                     guidedLineHighlight = poemEditor.getHighlighter()
                             .addHighlight(start, end,
@@ -1023,7 +1042,8 @@ public class PoemPanel extends AbstractEditorPanel {
         }
         
         String guidedHint = buildGuidedHint(guidedFormConfig, state, lineOrdinal, targetSyllables,
-                currentSyllables, rhymeLetter, rhymeLines);
+                currentSyllables, rhymeLetter, rhymeLines, rhymeAnchorWord, rhymeAnchorLine,
+                currentEndWord, rhymeMatch);
         updateGuidedHint(guidedHint);
     }
     
@@ -1042,7 +1062,9 @@ public class PoemPanel extends AbstractEditorPanel {
     
     private String buildGuidedHint(GuidedFormConfig config, GuidedLineState state, int lineOrdinal,
                                   int targetSyllables, int currentSyllables,
-                                  char rhymeLetter, List<Integer> rhymeLines) {
+                                  char rhymeLetter, List<Integer> rhymeLines,
+                                  String rhymeAnchorWord, int rhymeAnchorLine,
+                                  String currentEndWord, PoetryUtils.RhymeMatch rhymeMatch) {
         StringBuilder sb = new StringBuilder();
         sb.append("Guided: ");
         if (state.caretLineBlank) sb.append("next ");
@@ -1064,16 +1086,26 @@ public class PoemPanel extends AbstractEditorPanel {
             if (rhymeLines.isEmpty()) {
                 sb.append(" (establish)");
             } else {
-                sb.append(" with line");
-                if (rhymeLines.size() > 1) sb.append("s ");
-                else sb.append(" ");
-                sb.append(joinLineNumbers(rhymeLines));
+                sb.append(" with line ").append(rhymeAnchorLine)
+                        .append(" (“").append(rhymeAnchorWord).append("”)");
+                if (currentEndWord == null || currentEndWord.isBlank()) {
+                    sb.append(" — choose an end word");
+                } else {
+                    switch (rhymeMatch) {
+                        case EXACT -> sb.append(" — exact rhyme ✓");
+                        case NEAR -> sb.append(" — near rhyme ≈");
+                        case NONE -> sb.append(" — “").append(currentEndWord)
+                                .append("” does not match yet");
+                    }
+                }
             }
         }
         return sb.toString();
     }
     
-    private String buildGuideBadge(int targetSyllables, char rhymeLetter, int currentSyllables) {
+    private String buildGuideBadge(int targetSyllables, char rhymeLetter, int currentSyllables,
+                                   boolean hasRhymeAnchor, String currentEndWord,
+                                   PoetryUtils.RhymeMatch rhymeMatch) {
         if (targetSyllables <= 0 && rhymeLetter == 0) return null;
         String syllablePart = null;
         if (targetSyllables > 0) {
@@ -1082,7 +1114,17 @@ public class PoemPanel extends AbstractEditorPanel {
         } else if (currentSyllables > 0) {
             syllablePart = String.valueOf(currentSyllables);
         }
-        String rhymePart = rhymeLetter != 0 ? String.valueOf(rhymeLetter) : null;
+        String rhymePart = null;
+        if (rhymeLetter != 0) {
+            rhymePart = String.valueOf(rhymeLetter);
+            if (hasRhymeAnchor && currentEndWord != null && !currentEndWord.isBlank()) {
+                rhymePart += switch (rhymeMatch) {
+                    case EXACT -> "✓";
+                    case NEAR -> "≈";
+                    case NONE -> "–";
+                };
+            }
+        }
         if (syllablePart != null && rhymePart != null) return syllablePart + " " + rhymePart;
         if (syllablePart != null) return syllablePart;
         return rhymePart;
@@ -1097,15 +1139,6 @@ public class PoemPanel extends AbstractEditorPanel {
             case 'E' -> new Color(200, 120, 140);
             default -> new Color(140, 140, 140);
         };
-    }
-    
-    private String joinLineNumbers(List<Integer> lines) {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < lines.size(); i++) {
-            if (i > 0) sb.append(", ");
-            sb.append(lines.get(i));
-        }
-        return sb.toString();
     }
     
     private int targetSyllablesFor(GuidedFormConfig config, int lineOrdinal) {

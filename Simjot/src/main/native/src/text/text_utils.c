@@ -78,18 +78,17 @@ int32_t simjot_text_sentence_count(const char* text) {
     if (!text) return 0;
     
     int32_t count = 0;
-    int prev_was_space = 1;
+    const char* cursor = text;
     
-    while (*text) {
-        char c = *text++;
+    while (*cursor) {
+        char c = *cursor++;
         
         if (c == '.' || c == '!' || c == '?') {
             /* Check if followed by space or end (not abbreviation) */
-            if (*text == '\0' || isspace((unsigned char)*text) || *text == '"' || *text == '\'') {
+            if (*cursor == '\0' || isspace((unsigned char)*cursor) || *cursor == '"' || *cursor == '\'') {
                 count++;
             }
         }
-        prev_was_space = isspace((unsigned char)c);
     }
     
     return count > 0 ? count : (simjot_text_word_count(text) > 0 ? 1 : 0);

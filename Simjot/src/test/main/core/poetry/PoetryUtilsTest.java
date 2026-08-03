@@ -218,6 +218,33 @@ class PoetryUtilsTest {
     }
 
     @Nested
+    @DisplayName("classifyRhyme")
+    class ClassifyRhymeTests {
+
+        @Test
+        @DisplayName("should distinguish exact, near, and missing rhymes")
+        void shouldClassifyRhymeQuality() {
+            assertEquals(PoetryUtils.RhymeMatch.EXACT,
+                    PoetryUtils.classifyRhyme("cat", "hat"));
+            assertEquals(PoetryUtils.RhymeMatch.NEAR,
+                    PoetryUtils.classifyRhyme("worm", "swarm"));
+            assertEquals(PoetryUtils.RhymeMatch.NONE,
+                    PoetryUtils.classifyRhyme("cat", "dog"));
+        }
+
+        @Test
+        @DisplayName("should reject repeated or absent end words")
+        void shouldRejectRepeatedOrAbsentWords() {
+            assertEquals(PoetryUtils.RhymeMatch.NONE,
+                    PoetryUtils.classifyRhyme("Love", "love"));
+            assertEquals(PoetryUtils.RhymeMatch.NONE,
+                    PoetryUtils.classifyRhyme(null, "love"));
+            assertEquals(PoetryUtils.RhymeMatch.NONE,
+                    PoetryUtils.classifyRhyme(" ", "love"));
+        }
+    }
+
+    @Nested
     @DisplayName("rhymeKey")
     class RhymeKeyTests {
 
