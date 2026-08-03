@@ -180,6 +180,13 @@ public class JournalApp extends JFrame {
      * Provides visual consistency and allows background tasks to complete.
      */
     private static final int STARTUP_MIN_SPLASH_MS = 1400;
+
+    /**
+     * Diagnostic escape hatch for comparing the former eager warmup path.
+     * Normal launches favor first paint and let caches populate on demand.
+     */
+    private static final boolean BLOCKING_STARTUP_PREWARM =
+        Boolean.getBoolean("simjot.startup.blockingPrewarm");
     
     /**
      * Minimum time to show the exit splash screen.
@@ -1774,6 +1781,14 @@ public class JournalApp extends JFrame {
             // Run startup pre-warm tasks off the EDT and update splash status
             new javax.swing.SwingWorker<Void, String>() {
                 @Override protected Void doInBackground() {
+                    if (!BLOCKING_STARTUP_PREWARM) {
+                        // The main window already loads the icons and services it needs.
+                        // Eagerly rendering hundreds of unused icon variants delayed first
+                        // paint by many seconds on Intel Macs and increased launch memory.
+                        publish("Starting UI…");
+                        return null;
+                    }
+
                     publish("Preparing icons…");
                     try { main.ui.components.icons.AppIcon.generateIconImages(); } catch (Throwable ignored) {}
                     try { Thread.sleep(120); } catch (InterruptedException ignored) {}
@@ -2013,7 +2028,13 @@ public class JournalApp extends JFrame {
                     wait.start();
 
                     // Create the main window (may open a modal SetupWizardDialog on first run).
+                    long uiStartedAt = System.nanoTime();
                     new JournalApp();
+                    long totalMs = (System.nanoTime() - splashShownAt) / 1_000_000L;
+                    long uiMs = (System.nanoTime() - uiStartedAt) / 1_000_000L;
+                    System.out.println("[Startup] Main window ready in " + totalMs
+                        + " ms (UI construction " + uiMs + " ms, eager prewarm "
+                        + (BLOCKING_STARTUP_PREWARM ? "enabled" : "disabled") + ")");
                 }
             }.execute();
         });

@@ -310,9 +310,16 @@ extern "C" int32_t simjot_sync_batch_execute(int32_t max_items, int32_t timeout_
                     success = [fm startDownloadingUbiquitousItemAtURL:url error:&error];
                     break;
                 }
-                case 1: { // upload - touch to trigger sync
-                    NSDictionary* attrs = @{NSFileModificationDate: [NSDate date]};
-                    success = [fm setAttributes:attrs ofItemAtPath:path error:nil];
+                case 1: { // upload
+                    /*
+                     * Files inside an iCloud container are uploaded by macOS as
+                     * soon as their contents change. Touching the modification
+                     * date here created a watcher feedback loop: the synthetic
+                     * metadata write queued another upload every few seconds and
+                     * also corrupted the journal's meaningful mtime. A queued
+                     * upload is therefore an acknowledgement, not another write.
+                     */
+                    success = [fm fileExistsAtPath:path];
                     break;
                 }
                 case 2: { // delete
