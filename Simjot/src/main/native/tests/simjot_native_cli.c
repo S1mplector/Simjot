@@ -27,6 +27,16 @@
 #include <string.h>
 
 #ifndef _WIN32
+#include <limits.h>
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
+#define SIMJOT_TEST_PATH_MAX PATH_MAX
+#else
+#define SIMJOT_TEST_PATH_MAX L_tmpnam
+#endif
+
+#ifndef _WIN32
 #include <sys/statvfs.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -295,7 +305,7 @@ int main(void) {
         printf("[SKIP] simjot_dict_* (set SIMJOT_DICT_PATH to enable)\n");
     }
 
-    char tmp_path[L_tmpnam];
+    char tmp_path[SIMJOT_TEST_PATH_MAX];
     if (make_temp_path(tmp_path, sizeof(tmp_path))) {
         if (write_file(tmp_path, "abc")) {
             uint8_t hash[32];
@@ -394,6 +404,32 @@ int main(void) {
             fprintf(stderr, "[FAIL] simjot_list_dir_size: %d\n", size);
             failures++;
         }
+
+        uint8_t small_meta[4];
+        int32_t meta_needed = simjot_list_files_meta(
+            dir_path, ".txt", small_meta, (int32_t)sizeof(small_meta));
+        if (meta_needed >= 0) {
+            fprintf(stderr, "[FAIL] simjot_list_files_meta did not report required capacity\n");
+            failures++;
+        } else {
+            int32_t capacity = -meta_needed;
+            uint8_t* meta = (uint8_t*)malloc((size_t)capacity);
+            int32_t written = meta
+                ? simjot_list_files_meta(dir_path, ".txt", meta, capacity)
+                : 0;
+            int32_t name_len = 0;
+            if (written >= 4) memcpy(&name_len, meta, sizeof(name_len));
+            if (written == capacity && name_len == 9
+                    && written >= 4 + name_len
+                    && memcmp(meta + 4, "alpha.txt", 9) == 0) {
+                printf("[OK] simjot_list_files_meta resize contract\n");
+            } else {
+                fprintf(stderr, "[FAIL] simjot_list_files_meta resized result\n");
+                failures++;
+            }
+            free(meta);
+        }
+
         remove(file_path);
         rmdir(subdir_path);
         rmdir(dir_path);
@@ -466,8 +502,8 @@ int main(void) {
         failures++;
     }
 
-    char copy_src[L_tmpnam];
-    char copy_dst[L_tmpnam];
+    char copy_src[SIMJOT_TEST_PATH_MAX];
+    char copy_dst[SIMJOT_TEST_PATH_MAX];
     if (make_temp_path(copy_src, sizeof(copy_src)) && make_temp_path(copy_dst, sizeof(copy_dst))) {
         const char* payload = "copy fast path";
         if (write_file(copy_src, payload)) {

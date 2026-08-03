@@ -51,6 +51,7 @@ public final class HardwareProfile {
     private final int processorCount;
     private final long totalMemoryMB;
     private final boolean hasDiscreteGpu;
+    private final boolean supportsMetal;
     private final boolean supportsProMotion;
     private final String cpuBrand;
     private final int simdLevel;
@@ -62,6 +63,7 @@ public final class HardwareProfile {
         this.cpuBrand = detectCpuBrand();
         this.simdLevel = detectSimdLevel();
         this.hasDiscreteGpu = detectDiscreteGpu();
+        this.supportsMetal = NativeAccess.supportsMetal();
         this.supportsProMotion = detectProMotion();
         this.graphicsCapability = determineGraphicsCapability();
         this.performanceTier = determinePerformanceTier();
@@ -124,14 +126,27 @@ public final class HardwareProfile {
     }
     
     private GraphicsCapability determineGraphicsCapability() {
+        return classifyGraphicsCapability(
+            architecture, supportsMetal, hasDiscreteGpu, cpuBrand, processorCount);
+    }
+
+    static GraphicsCapability classifyGraphicsCapability(
+            Architecture architecture,
+            boolean supportsMetal,
+            boolean hasDiscreteGpu,
+            String cpuBrand,
+            int processorCount) {
         if (architecture == Architecture.APPLE_SILICON) {
             return GraphicsCapability.METAL_NATIVE;
         }
-        
+
         if (architecture == Architecture.INTEL_64) {
-            // Intel Macs with discrete GPU have Metal compatibility
-            if (hasDiscreteGpu) {
+            // Metal also accelerates supported Intel integrated GPUs.
+            if (supportsMetal) {
                 return GraphicsCapability.METAL_COMPAT;
+            }
+            if (hasDiscreteGpu) {
+                return GraphicsCapability.OPENGL_FULL;
             }
             // Check for newer Intel integrated graphics (HD 4000+)
             if (cpuBrand.contains("i7") || cpuBrand.contains("i9") || 
@@ -208,6 +223,7 @@ public final class HardwareProfile {
     public int getProcessorCount() { return processorCount; }
     public long getTotalMemoryMB() { return totalMemoryMB; }
     public boolean hasDiscreteGpu() { return hasDiscreteGpu; }
+    public boolean supportsMetal() { return supportsMetal; }
     public boolean supportsProMotion() { return supportsProMotion; }
     public String getCpuBrand() { return cpuBrand; }
     public int getSimdLevel() { return simdLevel; }

@@ -58,6 +58,16 @@ final class MoodChartModel {
         }
     }
 
+    private static final class JournalFileCandidate {
+        final File file;
+        final long modifiedAt;
+
+        JournalFileCandidate(File file, long modifiedAt) {
+            this.file = file;
+            this.modifiedAt = modifiedAt;
+        }
+    }
+
     static final class EntryRef {
         final File file;
         final LocalDateTime ts;
@@ -93,6 +103,7 @@ final class MoodChartModel {
         AnalyticsResult analytics = engine.analyze(daysLimit, 7); // 7-day smoothing window
         lastAnalytics = analytics;
 
+        if (Thread.currentThread().isInterrupted()) return false;
         if (analytics.dates.isEmpty()) return false;
 
         // Populate lists from analytics
@@ -143,16 +154,18 @@ final class MoodChartModel {
             if (relevantDates.isEmpty()) return;
             NotebookStore store = new NotebookStore();
             java.util.List<NotebookInfo> nbs = store.list();
+            try { AppDirectories.restoreMacScopedAccess(AppDirectories.getRoot()); } catch (Throwable ignored) {}
             for (NotebookInfo nb : nbs) {
                 if (nb == null || nb.getType() != NotebookInfo.Type.JOURNAL) continue;
                 File folder = nb.getFolder();
                 if (folder == null) continue;
-                try { AppDirectories.restoreMacScopedAccess(AppDirectories.getRoot()); } catch (Throwable ignored) {}
                 try { MacSecurityBookmarkStore.ensureAccess(folder); } catch (Throwable ignored) {}
-                File[] files = folder.listFiles(f -> f != null && f.isFile() && isJournalEntryFile(f.getName()));
-                if (files == null) continue;
-                for (File f : files) {
+                java.util.List<JournalFileCandidate> files = listJournalFiles(folder);
+                for (JournalFileCandidate candidate : files) {
+                    if (Thread.currentThread().isInterrupted()) return;
+                    File f = candidate.file;
                     LocalDate d; LocalDateTime ts;
+                    boolean timestampFromFilename = false;
                     try {
                         String name = f.getName();
                         if (name.matches("\\d{8}_\\d{6}.*\\.[A-Za-z0-9]+")) {
@@ -160,11 +173,16 @@ final class MoodChartModel {
                             String hms = name.substring(9, 15);
                             ts = LocalDateTime.parse(ymd+"_"+hms, DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"));
                             d = ts.toLocalDate();
+                            timestampFromFilename = true;
                         } else {
-                            ts = java.time.Instant.ofEpochMilli(f.lastModified()).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime();
+                            ts = java.time.Instant.ofEpochMilli(candidate.modifiedAt).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime();
                             d = ts.toLocalDate();
                         }
                     } catch (Throwable ignored) { continue; }
+                    // Standard journal filenames carry the creation timestamp.
+                    // Skip historical files before opening them when the chart
+                    // only needs a recent date range.
+                    if (timestampFromFilename && !relevantDates.contains(d)) continue;
                     EntryInfo info = readEntryInfo(f, ts);
                     LocalDate entryDate = info.ts.toLocalDate();
                     if (!relevantDates.contains(entryDate)) continue;
@@ -173,6 +191,29 @@ final class MoodChartModel {
                 }
             }
         } catch (Throwable ignored) {}
+    }
+
+    private java.util.List<JournalFileCandidate> listJournalFiles(File folder) {
+        java.util.List<NativeAccess.DirEntry> nativeEntries =
+            NativeAccess.listFilesMeta(folder.getAbsolutePath(), null);
+        if (nativeEntries != null) {
+            java.util.List<JournalFileCandidate> files = new ArrayList<>(nativeEntries.size());
+            for (NativeAccess.DirEntry entry : nativeEntries) {
+                if (entry == null || !isJournalEntryFile(entry.name())) continue;
+                files.add(new JournalFileCandidate(new File(folder, entry.name()), entry.mtime()));
+            }
+            return files;
+        }
+
+        File[] fallback = folder.listFiles(f ->
+            f != null && f.isFile() && isJournalEntryFile(f.getName()));
+        if (fallback == null || fallback.length == 0) return java.util.List.of();
+
+        java.util.List<JournalFileCandidate> files = new ArrayList<>(fallback.length);
+        for (File file : fallback) {
+            files.add(new JournalFileCandidate(file, file.lastModified()));
+        }
+        return files;
     }
 
     private boolean isJournalEntryFile(String name) {

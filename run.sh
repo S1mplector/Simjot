@@ -159,6 +159,20 @@ done
 NATIVE_LIB=""
 NATIVE_OPTS=()
 
+native_library_matches_host() {
+  local library_path="$1"
+
+  if [[ "$(uname)" != "Darwin" ]] || ! command -v lipo >/dev/null 2>&1; then
+    return 0
+  fi
+
+  local host_arch
+  local library_arches
+  host_arch="$(uname -m)"
+  library_arches="$(lipo -archs "${library_path}" 2>/dev/null || true)"
+  [[ " ${library_arches} " == *" ${host_arch} "* ]]
+}
+
 if [[ "${USE_NATIVE}" == true ]]; then
   # Detect platform-specific library name
   if [[ "$(uname)" == "Darwin" ]]; then
@@ -173,7 +187,7 @@ if [[ "${USE_NATIVE}" == true ]]; then
   for loc in "${NATIVE_DIR}/${LIB_NAME}" \
              "${NATIVE_DIR}/build/${LIB_NAME}" \
              "${PROJECT_DIR}/src/main/resources/native/${LIB_NAME}"; do
-    if [[ -f "${loc}" ]]; then
+    if [[ -f "${loc}" ]] && native_library_matches_host "${loc}"; then
       NATIVE_LIB="${loc}"
       break
     fi
