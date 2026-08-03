@@ -202,13 +202,32 @@ if [[ "${USE_NATIVE}" == true ]]; then
   fi
 fi
 
-shopt -s nullglob
-jars=( "${PROJECT_DIR}"/target/Simjot-*.jar )
-shopt -u nullglob
-JAR_PATH=""
-if [[ ${#jars[@]} -gt 0 ]]; then
-  JAR_PATH="$(ls -t "${PROJECT_DIR}"/target/Simjot-*.jar | head -n 1)"
-fi
+is_valid_jar() {
+  local jar_path="$1"
+  [[ -s "${jar_path}" ]] || return 1
+  "${JAVA_HOME}/bin/jar" tf "${jar_path}" >/dev/null 2>&1
+}
+
+find_latest_valid_jar() {
+  local candidate
+  local latest=""
+
+  shopt -s nullglob
+  local candidates=( "${PROJECT_DIR}"/target/Simjot-*.jar )
+  shopt -u nullglob
+
+  for candidate in "${candidates[@]}"; do
+    if is_valid_jar "${candidate}" && { [[ -z "${latest}" ]] || [[ "${candidate}" -nt "${latest}" ]]; }; then
+      latest="${candidate}"
+    fi
+  done
+
+  if [[ -n "${latest}" ]]; then
+    echo "${latest}"
+  fi
+}
+
+JAR_PATH="$(find_latest_valid_jar)"
 
 SHOULD_BUILD=false
 case "${BUILD_MODE}" in
@@ -235,17 +254,17 @@ if [[ "${SHOULD_BUILD}" == true ]]; then
   }
   echo "Building Simjot with JDK ${REQUIRED_VERSION}+..."
   "${MAVEN_CMD}" -f "${POM_FILE}" -DskipTests package
-  JAR_PATH="$(ls -t "${PROJECT_DIR}"/target/Simjot-*.jar | head -n 1)"
+  JAR_PATH="$(find_latest_valid_jar)"
 fi
 
 if [[ "${BUILD_MODE}" == "skip" && -z "${JAR_PATH}" ]]; then
-  echo "No built Simjot jar was found in ${PROJECT_DIR}/target while --no-build was requested." >&2
+  echo "No valid Simjot jar was found in ${PROJECT_DIR}/target while --no-build was requested." >&2
   echo "Run ./run.sh --build after installing Maven 3.8+." >&2
   exit 1
 fi
 
-if [[ -z "${JAR_PATH}" || ! -f "${JAR_PATH}" ]]; then
-  echo "Unable to locate the built Simjot jar in ${PROJECT_DIR}/target." >&2
+if [[ -z "${JAR_PATH}" ]]; then
+  echo "Unable to locate a valid built Simjot jar in ${PROJECT_DIR}/target." >&2
   exit 1
 fi
 
