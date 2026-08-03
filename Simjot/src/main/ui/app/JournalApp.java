@@ -179,7 +179,7 @@ public class JournalApp extends JFrame {
      * Minimum time to show the startup splash screen.
      * Provides visual consistency and allows background tasks to complete.
      */
-    private static final int STARTUP_MIN_SPLASH_MS = 6500;
+    private static final int STARTUP_MIN_SPLASH_MS = 1400;
     
     /**
      * Minimum time to show the exit splash screen.
@@ -1757,10 +1757,11 @@ public class JournalApp extends JFrame {
     public static void main(String[] args) {
         launchArgs = (args == null) ? new String[0] : args.clone();
         startInTrayOnLaunch = hasArg(args, START_IN_TRAY_ARG);
+        // Select the Java2D pipeline before DPI detection initializes AWT.
+        try { AppPerf.initialize(); } catch (Throwable ignored) {}
         // DPI scaling must be configured before AWT/Swing creates its first component.
         try { UIScalingManager.initializeEarly(); } catch (Throwable ignored) {}
         try { CrashReporter.install(); } catch (Throwable ignored) {}
-        try { AppPerf.applySystemHints(); } catch (Throwable ignored) {}
         SwingUtilities.invokeLater(() -> {
             // Apply LAF before creating the splash to prevent flicker
             try { AeroLookAndFeel.apply(); } catch (Throwable ignored) {}

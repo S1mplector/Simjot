@@ -5348,6 +5348,28 @@ public final class NativeAccess {
         }
         return false; // Conservative default
     }
+
+    /**
+     * Check whether the current macOS/JDK combination can use Metal.
+     * Modern Intel Macs support Metal with their integrated GPUs too, so this
+     * must not be inferred from the presence of a discrete GPU.
+     */
+    public static boolean supportsMetal() {
+        if (!isMacOS()) return false;
+
+        NativeLibrary lib = library();
+        if (lib != null) {
+            try {
+                if (lib.supportsMetal()) return true;
+            } catch (Throwable ignored) {}
+        }
+
+        // Simjot requires a modern JDK and macOS 11+, whose supported 64-bit
+        // Mac hardware has a Metal-capable GPU. Keep a useful fallback when
+        // the optional native library is missing or built for another arch.
+        int arch = getArchitecture();
+        return arch == 1 || arch == 2;
+    }
     
     /**
      * Check if running on Apple Silicon.
@@ -5377,23 +5399,32 @@ public final class NativeAccess {
      * Get recommended FPS based on hardware capabilities.
      */
     public static int getRecommendedFps() {
-        if (isAppleSilicon()) {
-            float refresh = getPrimaryDisplayRefreshRate();
-            return refresh > 60.5f ? 120 : 60;
+        NativeLibrary lib = library();
+        if (lib != null) {
+            try {
+                int fps = lib.getRecommendedFps();
+                if (fps >= 20 && fps <= 240) return fps;
+            } catch (Throwable ignored) {}
         }
-        
-        // Intel Macs
+
+        float refresh = getPrimaryDisplayRefreshRate();
+        int displayFps = refresh > 1.0f ? Math.round(refresh) : 60;
+
+        if (isAppleSilicon()) {
+            return displayFps > 60 ? Math.min(120, displayFps) : 60;
+        }
+
+        // Match the display cadence on capable Intel Macs. A 45 FPS timer on
+        // a 60 Hz panel produces visibly uneven frame pacing.
         if (isIntelMac()) {
-            if (hasDiscreteGpu()) {
-                return 60;
-            }
             long memMB = getTotalSystemMemoryMB();
-            if (memMB >= 8000) {
-                return 45;
+            int cores = Runtime.getRuntime().availableProcessors();
+            if (hasDiscreteGpu() || (memMB >= 8000 && cores >= 4)) {
+                return Math.min(60, displayFps);
             }
             return 30;
         }
-        
+
         return 60;
     }
     

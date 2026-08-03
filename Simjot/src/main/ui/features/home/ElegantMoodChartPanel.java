@@ -49,7 +49,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 
 import javax.swing.Box;
 import javax.swing.BoxLayout;
@@ -114,7 +113,7 @@ public class ElegantMoodChartPanel extends JPanel {
         };
     }
 
-    private final MoodChartModel model = new MoodChartModel();
+    private MoodChartModel model = new MoodChartModel();
     private final MoodChartSettings settings = new MoodChartSettings();
     private final MoodChartRenderer renderer = new MoodChartRenderer(settings);
 
@@ -173,6 +172,10 @@ public class ElegantMoodChartPanel extends JPanel {
     private final MoodSemanticLabeler semanticLabeler = new MoodSemanticLabeler();
     private final MoodInsightComposer insightComposer = new MoodInsightComposer();
     private final MoodAnalysisCache analysisCache = new MoodAnalysisCache(64);
+    private javax.swing.SwingWorker<MoodChartModel, Void> dataWorker;
+    private int dataLoadGeneration;
+    private int loadingRangeIndex = -1;
+    private boolean dataLoading;
 
     public ElegantMoodChartPanel(JournalApp app, CardLayout cardLayout, JPanel cardPanel) {
         this.app = app;
@@ -185,8 +188,7 @@ public class ElegantMoodChartPanel extends JPanel {
         add(createBody(), BorderLayout.CENTER);
 
         applyRequestedRangeIfPresent();
-        loadData();
-        startReveal();
+        javax.swing.SwingUtilities.invokeLater(this::loadData);
 
         addComponentListener(new ComponentAdapter() {
             @Override
@@ -325,9 +327,60 @@ public class ElegantMoodChartPanel extends JPanel {
     }
 
     private void loadData() {
-        model.load(selectedRangeIndex);
+        final int rangeIndex = selectedRangeIndex;
+        if (dataWorker != null && !dataWorker.isDone() && loadingRangeIndex == rangeIndex) {
+            return;
+        }
+        if (dataWorker != null && !dataWorker.isDone()) {
+            dataWorker.cancel(true);
+        }
+
+        final int generation = ++dataLoadGeneration;
+        loadingRangeIndex = rangeIndex;
+        dataLoading = true;
+        if (atlasHintLabel != null) {
+            atlasHintLabel.setText("Loading mood history…");
+        }
+
+        dataWorker = new javax.swing.SwingWorker<>() {
+            private long startedAt;
+
+            @Override
+            protected MoodChartModel doInBackground() {
+                startedAt = System.nanoTime();
+                MoodChartModel loadedModel = new MoodChartModel();
+                loadedModel.load(rangeIndex);
+                return loadedModel;
+            }
+
+            @Override
+            protected void done() {
+                if (generation != dataLoadGeneration || rangeIndex != selectedRangeIndex) {
+                    return;
+                }
+                try {
+                    model = get();
+                    long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L;
+                    System.out.println("[MoodChart] Loaded " + ranges[rangeIndex]
+                        + " data in " + elapsedMs + " ms off the EDT");
+                } catch (Exception e) {
+                    System.err.println("[MoodChart] Could not load mood data: " + e.getMessage());
+                    model = new MoodChartModel();
+                } finally {
+                    loadingRangeIndex = -1;
+                    dataLoading = false;
+                }
+                applyLoadedData();
+                startReveal();
+            }
+        };
+        dataWorker.execute();
+    }
+
+    private void applyLoadedData() {
         hoveredEmotionDayIndex = -1;
         hoveredChartIndex = -1;
+        lastInspectorDisplayIndex = Integer.MIN_VALUE;
         renderer.invalidate();
         recomputeDerivedAnalytics();
         ensureValidInspectorSelection();
@@ -1082,17 +1135,22 @@ public class ElegantMoodChartPanel extends JPanel {
     }
 
     private class ChartCanvas extends JComponent {
+        private final javax.swing.Timer hoverTimer;
+        private int pendingHoverIndex = -1;
+
         ChartCanvas() {
             setOpaque(false);
+            hoverTimer = new javax.swing.Timer(
+                main.infrastructure.monitoring.AppPerf.getAnimationDelay(),
+                e -> applyPendingHover());
+            hoverTimer.setRepeats(false);
 
             addMouseListener(new MouseAdapter() {
                 @Override
                 public void mouseExited(MouseEvent e) {
-                    if (hoveredChartIndex == -1) return;
-                    int oldIdx = hoveredChartIndex;
-                    hoveredChartIndex = -1;
-                    refreshInspectorDrawer();
-                    repaintMoodHoverChange(oldIdx, -1);
+                    hoverTimer.stop();
+                    pendingHoverIndex = -1;
+                    applyPendingHover();
                 }
 
                 @Override
@@ -1110,11 +1168,11 @@ public class ElegantMoodChartPanel extends JPanel {
                 @Override
                 public void mouseMoved(MouseEvent e) {
                     int idx = resolveMoodIndexAtX(e.getX());
-                    if (hoveredChartIndex != idx) {
-                        int oldIdx = hoveredChartIndex;
-                        hoveredChartIndex = idx;
-                        refreshInspectorDrawer();
-                        repaintMoodHoverChange(oldIdx, idx);
+                    if (hoveredChartIndex != idx || pendingHoverIndex != idx) {
+                        pendingHoverIndex = idx;
+                        if (!hoverTimer.isRunning()) {
+                            hoverTimer.start();
+                        }
                     }
                 }
             });
@@ -1127,16 +1185,27 @@ public class ElegantMoodChartPanel extends JPanel {
             });
         }
 
+        private void applyPendingHover() {
+            int idx = pendingHoverIndex;
+            if (hoveredChartIndex == idx) return;
+            int oldIdx = hoveredChartIndex;
+            hoveredChartIndex = idx;
+            refreshInspectorDrawer();
+            repaintMoodHoverChange(oldIdx, idx);
+        }
+
         @Override
         protected void paintComponent(Graphics g) {
             Graphics2D g2 = (Graphics2D) g.create();
             g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             g2.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
 
-            if (model.getDays().isEmpty() || model.getValues().stream().allMatch(Objects::isNull)) {
+            if (model.getDays().isEmpty() || model.getTotalSamples() == 0) {
                 g2.setFont(AeroTheme.defaultFont().deriveFont(Font.PLAIN, 14f));
                 g2.setColor(TEXT_SECONDARY);
-                String msg = "No mood data yet. Start journaling to see insights.";
+                String msg = dataLoading
+                    ? "Loading mood history…"
+                    : "No mood data yet. Start journaling to see insights.";
                 FontMetrics fm = g2.getFontMetrics();
                 g2.drawString(msg, (getWidth() - fm.stringWidth(msg)) / 2, getHeight() / 2);
                 g2.dispose();
@@ -1252,13 +1321,13 @@ public class ElegantMoodChartPanel extends JPanel {
                     if (hoveredEmotionDayIndex != idx) {
                         hoveredEmotionDayIndex = idx;
                         repaint();
+                        if (idx < 0 || idx >= model.getDays().size()) {
+                            setToolTipText(null);
+                        } else {
+                            LocalDate day = model.getDays().get(idx);
+                            setToolTipText(buildEmotionTooltipForDay(day));
+                        }
                     }
-                    if (idx < 0 || idx >= model.getDays().size()) {
-                        setToolTipText(null);
-                        return;
-                    }
-                    LocalDate day = model.getDays().get(idx);
-                    setToolTipText(buildEmotionTooltipForDay(day));
                 }
             });
             addMouseListener(new MouseAdapter() {

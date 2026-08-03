@@ -3656,6 +3656,11 @@ public final class NativeLibrary implements AutoCloseable {
             int outLen = 131072;
             MemorySegment out = temp.allocate(outLen);
             int len = (int) listFilesMetaHandle.invokeExact(cDir, cExt, out, outLen);
+            if (len < 0) {
+                outLen = Math.max(outLen, -len);
+                out = temp.allocate(outLen);
+                len = (int) listFilesMetaHandle.invokeExact(cDir, cExt, out, outLen);
+            }
             if (len <= 0) return null;
             byte[] data = new byte[len];
             out.asByteBuffer().get(data);

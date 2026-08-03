@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <limits.h>
 #include <sys/stat.h>
 
 #ifndef _WIN32
@@ -254,6 +255,8 @@ int32_t simjot_list_files_meta(const char* dir_path, const char* extension,
     if (dir_path == NULL || out == NULL || out_len <= 0) return 0;
     
     int32_t pos = 0;
+    int64_t required = 0;
+    int overflow = 0;
     size_t ext_len = extension ? strlen(extension) : 0;
     
 #ifdef _WIN32
@@ -276,26 +279,33 @@ int32_t simjot_list_files_meta(const char* dir_path, const char* extension,
             if (strcmp(name + name_len - ext_len, extension) != 0) continue;
         }
         
-        /* Check space */
         int32_t needed = 4 + (int32_t)name_len + 8 + 8;
-        if (pos + needed > out_len) break;
-        
-        /* Write entry */
-        int32_t nl = (int32_t)name_len;
-        memcpy(out + pos, &nl, 4); pos += 4;
-        memcpy(out + pos, name, name_len); pos += (int32_t)name_len;
-        
-        LARGE_INTEGER sz;
-        sz.HighPart = fd.nFileSizeHigh;
-        sz.LowPart = fd.nFileSizeLow;
-        int64_t size = sz.QuadPart;
-        memcpy(out + pos, &size, 8); pos += 8;
-        
-        ULARGE_INTEGER ull;
-        ull.HighPart = fd.ftLastWriteTime.dwHighDateTime;
-        ull.LowPart = fd.ftLastWriteTime.dwLowDateTime;
-        int64_t mtime = (int64_t)((ull.QuadPart - 116444736000000000ULL) / 10000);
-        memcpy(out + pos, &mtime, 8); pos += 8;
+        required += needed;
+        if (required > INT32_MAX) {
+            overflow = 1;
+            required = INT32_MAX;
+            continue;
+        }
+
+        if (!overflow && pos + needed <= out_len) {
+            int32_t nl = (int32_t)name_len;
+            memcpy(out + pos, &nl, 4); pos += 4;
+            memcpy(out + pos, name, name_len); pos += (int32_t)name_len;
+
+            LARGE_INTEGER sz;
+            sz.HighPart = fd.nFileSizeHigh;
+            sz.LowPart = fd.nFileSizeLow;
+            int64_t size = sz.QuadPart;
+            memcpy(out + pos, &size, 8); pos += 8;
+
+            ULARGE_INTEGER ull;
+            ull.HighPart = fd.ftLastWriteTime.dwHighDateTime;
+            ull.LowPart = fd.ftLastWriteTime.dwLowDateTime;
+            int64_t mtime = (int64_t)((ull.QuadPart - 116444736000000000ULL) / 10000);
+            memcpy(out + pos, &mtime, 8); pos += 8;
+        } else {
+            overflow = 1;
+        }
         
     } while (FindNextFileA(hFind, &fd));
     
@@ -305,7 +315,7 @@ int32_t simjot_list_files_meta(const char* dir_path, const char* extension,
     if (dir == NULL) return 0;
     
     struct dirent* entry;
-    char full_path[1024];
+    int directory_fd = dirfd(dir);
     
     while ((entry = readdir(dir)) != NULL) {
         if (entry->d_name[0] == '.') continue;
@@ -319,37 +329,41 @@ int32_t simjot_list_files_meta(const char* dir_path, const char* extension,
             if (strcmp(name + name_len - ext_len, extension) != 0) continue;
         }
         
-        /* Get full path for stat */
-        snprintf(full_path, sizeof(full_path), "%s/%s", dir_path, name);
-        
         struct stat st;
-        if (stat(full_path, &st) != 0) continue;
+        if (directory_fd < 0 || fstatat(directory_fd, name, &st, 0) != 0) continue;
         if (S_ISDIR(st.st_mode)) continue;
-        
-        /* Check space */
+
         int32_t needed = 4 + (int32_t)name_len + 8 + 8;
-        if (pos + needed > out_len) break;
-        
-        /* Write entry */
-        int32_t nl = (int32_t)name_len;
-        memcpy(out + pos, &nl, 4); pos += 4;
-        memcpy(out + pos, name, name_len); pos += (int32_t)name_len;
-        
-        int64_t size = (int64_t)st.st_size;
-        memcpy(out + pos, &size, 8); pos += 8;
-        
+        required += needed;
+        if (required > INT32_MAX) {
+            overflow = 1;
+            required = INT32_MAX;
+            continue;
+        }
+
+        if (!overflow && pos + needed <= out_len) {
+            int32_t nl = (int32_t)name_len;
+            memcpy(out + pos, &nl, 4); pos += 4;
+            memcpy(out + pos, name, name_len); pos += (int32_t)name_len;
+
+            int64_t size = (int64_t)st.st_size;
+            memcpy(out + pos, &size, 8); pos += 8;
+
 #if defined(__APPLE__)
-        int64_t mtime = (int64_t)st.st_mtimespec.tv_sec * 1000 + st.st_mtimespec.tv_nsec / 1000000;
+            int64_t mtime = (int64_t)st.st_mtimespec.tv_sec * 1000 + st.st_mtimespec.tv_nsec / 1000000;
 #elif defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200809L
-        int64_t mtime = (int64_t)st.st_mtim.tv_sec * 1000 + st.st_mtim.tv_nsec / 1000000;
+            int64_t mtime = (int64_t)st.st_mtim.tv_sec * 1000 + st.st_mtim.tv_nsec / 1000000;
 #else
-        int64_t mtime = (int64_t)st.st_mtime * 1000;
+            int64_t mtime = (int64_t)st.st_mtime * 1000;
 #endif
-        memcpy(out + pos, &mtime, 8); pos += 8;
+            memcpy(out + pos, &mtime, 8); pos += 8;
+        } else {
+            overflow = 1;
+        }
     }
     
     closedir(dir);
 #endif
     
-    return pos;
+    return overflow ? -(int32_t)required : pos;
 }
