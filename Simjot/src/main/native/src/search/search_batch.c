@@ -21,11 +21,15 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <strings.h>
+#endif
 #include <stdio.h>
 #include <ctype.h>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <pthread.h>
+#include <stdatomic.h>
 
 /* ═══════════════════════════════════════════════════════════════════════════
  * SEARCH RESULT STRUCTURES
@@ -60,7 +64,7 @@ typedef struct SearchContext {
     int32_t case_sensitive;
     int32_t fuzzy;
     SearchResult* results;
-    int32_t result_count;
+    _Atomic int32_t result_count;
     int32_t max_results;
     pthread_mutex_t mutex;
 } SearchContext;
@@ -69,64 +73,28 @@ typedef struct SearchContext {
  * STRING UTILITIES
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-static inline int to_lower(int c) {
-    return (c >= 'A' && c <= 'Z') ? c + 32 : c;
+static int str_find_ci(const char* haystack, size_t haystack_len,
+                       const char* needle, int needle_len) {
+    if (!haystack || !needle || needle_len <= 0 || haystack_len == 0) return -1;
+    int64_t found = simjot_search_find_ci(
+        haystack, (int64_t)haystack_len, needle, (int64_t)needle_len);
+    return found >= 0 && found <= INT32_MAX ? (int)found : -1;
 }
 
-static int str_contains_ci(const char* haystack, const char* needle, int needle_len) {
-    if (!haystack || !needle || needle_len <= 0) return 0;
-    
-    for (const char* p = haystack; *p; p++) {
-        const char* h = p;
-        const char* n = needle;
-        int matched = 1;
-        
-        for (int i = 0; i < needle_len && *h; i++, h++, n++) {
-            if (to_lower(*h) != to_lower(*n)) {
-                matched = 0;
-                break;
-            }
-        }
-        
-        if (matched && n == needle + needle_len) return 1;
-    }
-    return 0;
-}
+static int count_matches_ci(const char* text, size_t text_len,
+                            const char* needle, int needle_len) {
+    if (!text || !needle || needle_len <= 0 || text_len == 0) return 0;
 
-static int str_find_ci(const char* haystack, const char* needle, int needle_len) {
-    if (!haystack || !needle || needle_len <= 0) return -1;
-    
-    int pos = 0;
-    for (const char* p = haystack; *p; p++, pos++) {
-        const char* h = p;
-        const char* n = needle;
-        int matched = 1;
-        
-        for (int i = 0; i < needle_len && *h; i++, h++, n++) {
-            if (to_lower(*h) != to_lower(*n)) {
-                matched = 0;
-                break;
-            }
-        }
-        
-        if (matched && n == needle + needle_len) return pos;
-    }
-    return -1;
-}
-
-static int count_matches_ci(const char* text, const char* needle, int needle_len) {
-    if (!text || !needle || needle_len <= 0) return 0;
-    
     int count = 0;
-    const char* p = text;
-    
-    while (*p) {
-        int idx = str_find_ci(p, needle, needle_len);
+    size_t offset = 0;
+    while (offset + (size_t)needle_len <= text_len) {
+        int idx = str_find_ci(
+            text + offset, text_len - offset, needle, needle_len);
         if (idx < 0) break;
         count++;
-        p += idx + needle_len;
+        offset += (size_t)idx + (size_t)needle_len;
     }
-    
+
     return count;
 }
 
@@ -136,18 +104,21 @@ static int has_extension(const char* filename, const char* extensions) {
     const char* dot = strrchr(filename, '.');
     if (!dot) return 0;
     
-    /* Parse comma-separated extensions */
-    char ext_buf[512];
-    strncpy(ext_buf, extensions, sizeof(ext_buf) - 1);
-    ext_buf[sizeof(ext_buf) - 1] = '\0';
-    
-    char* token = strtok(ext_buf, ",");
-    while (token) {
-        while (*token == ' ') token++;
-        if (strcasecmp(dot, token) == 0) return 1;
-        token = strtok(NULL, ",");
+    /* Parse without strtok: directory searches run concurrently. */
+    size_t dot_len = strlen(dot);
+    const char* token = extensions;
+    while (*token) {
+        while (*token == ' ' || *token == ',') token++;
+        const char* end = token;
+        while (*end && *end != ',') end++;
+        while (end > token && end[-1] == ' ') end--;
+        size_t token_len = (size_t)(end - token);
+        if (token_len == dot_len && strncasecmp(dot, token, token_len) == 0) {
+            return 1;
+        }
+        token = *end ? end + 1 : end;
     }
-    
+
     return 0;
 }
 
@@ -262,7 +233,8 @@ static int extract_tags(const char* text, char tags[][MAX_TAG_LEN], int max_tags
 /**
  * Build a snippet around the first match
  */
-static void build_snippet(const char* text, const char* query, int query_len,
+static void build_snippet(const char* text, size_t text_len,
+                          const char* query, int query_len,
                           char* snippet, int max_len) {
     snippet[0] = '\0';
     if (!text || !query || query_len <= 0) return;
@@ -275,11 +247,13 @@ static void build_snippet(const char* text, const char* query, int query_len,
         /* Skip blank line after header */
         while (*body == '\n' || *body == '\r') body++;
     }
-    
-    int match_pos = str_find_ci(body, query, query_len);
+
+    size_t body_offset = (size_t)(body - text);
+    size_t body_len = body_offset <= text_len ? text_len - body_offset : 0;
+    int match_pos = str_find_ci(body, body_len, query, query_len);
     if (match_pos < 0) {
         /* No match in body, just take beginning */
-        int len = strlen(body);
+        int len = (int)body_len;
         if (len > max_len - 1) len = max_len - 1;
         strncpy(snippet, body, len);
         snippet[len] = '\0';
@@ -294,8 +268,7 @@ static void build_snippet(const char* text, const char* query, int query_len,
     if (start < 0) start = 0;
     
     int end = match_pos + query_len + context;
-    int body_len = strlen(body);
-    if (end > body_len) end = body_len;
+    if ((size_t)end > body_len) end = (int)body_len;
     
     char* out = snippet;
     if (start > 0) {
@@ -309,7 +282,7 @@ static void build_snippet(const char* text, const char* query, int query_len,
     strncpy(out, body + start, copy_len);
     out += copy_len;
     
-    if (end < body_len) {
+    if ((size_t)end < body_len) {
         strcpy(out, "...");
         out += 3;
     }
@@ -362,21 +335,24 @@ static void search_file(SearchContext* ctx, const char* dir_path, const char* fi
     
     /* Check if query matches */
     int match_count = 0;
-    int title_match = str_contains_ci(title, ctx->query, ctx->query_len);
-    int content_match = str_contains_ci(content, ctx->query, ctx->query_len);
+    int title_match = str_find_ci(
+        title, strlen(title), ctx->query, ctx->query_len) >= 0;
+    int content_match = str_find_ci(
+        content, read, ctx->query, ctx->query_len) >= 0;
     
     if (!title_match && !content_match) {
         free(content);
         return;
     }
     
-    match_count = count_matches_ci(content, ctx->query, ctx->query_len);
+    match_count = count_matches_ci(content, read, ctx->query, ctx->query_len);
     
     /* Add result */
     pthread_mutex_lock(&ctx->mutex);
     
-    if (ctx->result_count < ctx->max_results) {
-        SearchResult* res = &ctx->results[ctx->result_count];
+    int32_t result_index = atomic_load_explicit(&ctx->result_count, memory_order_relaxed);
+    if (result_index < ctx->max_results) {
+        SearchResult* res = &ctx->results[result_index];
         
         strncpy(res->file_path, path, MAX_PATH_LEN - 1);
         res->file_path[MAX_PATH_LEN - 1] = '\0';
@@ -389,12 +365,14 @@ static void search_file(SearchContext* ctx, const char* dir_path, const char* fi
         res->match_count = match_count;
         
         /* Build snippet */
-        build_snippet(content, ctx->query, ctx->query_len, res->snippet, MAX_SNIPPET_LEN);
+        build_snippet(content, read, ctx->query, ctx->query_len,
+                      res->snippet, MAX_SNIPPET_LEN);
         
         /* Extract tags */
         res->tag_count = extract_tags(content, res->tags, MAX_TAGS);
         
-        ctx->result_count++;
+        atomic_store_explicit(
+            &ctx->result_count, result_index + 1, memory_order_release);
     }
     
     pthread_mutex_unlock(&ctx->mutex);
@@ -433,7 +411,8 @@ static void search_directory(SearchContext* ctx, const char* dir_path) {
         search_file(ctx, dir_path, entry->d_name);
         
         /* Check if we've hit max results */
-        if (ctx->result_count >= ctx->max_results) break;
+        if (atomic_load_explicit(&ctx->result_count, memory_order_acquire)
+                >= ctx->max_results) break;
     }
     
     closedir(dir);
@@ -517,7 +496,7 @@ int32_t simjot_search_batch(const char* query, const char* dirs, const char* ext
     ctx.case_sensitive = 0;
     ctx.fuzzy = 0;
     ctx.max_results = max_results;
-    ctx.result_count = 0;
+    atomic_init(&ctx.result_count, 0);
     ctx.results = (SearchResult*)calloc(max_results, sizeof(SearchResult));
     
     if (!ctx.results) return -1;
@@ -535,7 +514,8 @@ int32_t simjot_search_batch(const char* query, const char* dirs, const char* ext
             work[i].ctx = &ctx;
             work[i].dir_path = dir_list[i];
             
-            if (pthread_create(&threads[i], NULL, search_thread_func, &work[i]) == 0) {
+            if (pthread_create(&threads[thread_count], NULL,
+                               search_thread_func, &work[i]) == 0) {
                 thread_count++;
             } else {
                 /* Fallback to sequential if thread creation fails */
@@ -551,7 +531,8 @@ int32_t simjot_search_batch(const char* query, const char* dirs, const char* ext
         /* Sequential search */
         for (int i = 0; i < dir_count; i++) {
             search_directory(&ctx, dir_list[i]);
-            if (ctx.result_count >= max_results) break;
+            if (atomic_load_explicit(&ctx.result_count, memory_order_acquire)
+                    >= max_results) break;
         }
     }
     
@@ -566,10 +547,11 @@ int32_t simjot_search_batch(const char* query, const char* dirs, const char* ext
         free(ctx.results);
         return -1;
     }
-    memcpy(ptr, &ctx.result_count, 4);
+    int32_t result_count = atomic_load_explicit(&ctx.result_count, memory_order_acquire);
+    memcpy(ptr, &result_count, 4);
     ptr += 4;
     
-    for (int i = 0; i < ctx.result_count; i++) {
+    for (int i = 0; i < result_count; i++) {
         SearchResult* res = &ctx.results[i];
         
         int32_t path_len = strlen(res->file_path);
@@ -614,7 +596,6 @@ int32_t simjot_search_batch(const char* query, const char* dirs, const char* ext
         }
     }
     
-    int32_t result_count = ctx.result_count;
     free(ctx.results);
     
     return result_count;

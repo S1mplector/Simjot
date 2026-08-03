@@ -27,6 +27,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdlib.h>
+#include "../internal/cpu_features.h"
 
 /* Platform detection */
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
@@ -441,6 +442,9 @@ int32_t simjot_simd_memcmp(const void* a, const void* b, int32_t len) {
  * @return 0=scalar, 1=SSE2, 2=SSE4.1, 3=AVX2, 4=NEON
  */
 int32_t simjot_simd_support_level(void) {
+#if SIMJOT_X86_RUNTIME_DISPATCH
+    if (simjot_cpu_supports_avx2()) return 3;
+#endif
 #ifdef SIMJOT_AVX2
     return 3;
 #elif defined(SIMJOT_SSE41)
