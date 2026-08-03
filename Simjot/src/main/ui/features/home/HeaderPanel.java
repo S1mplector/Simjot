@@ -29,6 +29,7 @@ import main.ui.util.AccentColorUtil;
 public class HeaderPanel extends JPanel {
     private float textAlpha = 0f;
     private float heartScale = 1f;
+    private float lastPaintedHeartScale = Float.NaN;
     private float ecgDraw = 1f;    // reused as sweep position [0..1]
     private float ecgOpacity = 0f; // current alpha of ECG line
     private Timer fadeTimer, pulseTimer;
@@ -61,6 +62,19 @@ public class HeaderPanel extends JPanel {
     private int cachedW;
     private int cachedH;
     private Color cachedAccent;
+    private BufferedImage cachedStaticBackgroundLayer;
+    private BufferedImage cachedStaticForegroundLayer;
+    private int cachedStaticW;
+    private int cachedStaticH;
+    private double cachedStaticScaleX;
+    private double cachedStaticScaleY;
+    private String cachedStaticQuote;
+    private String cachedStaticAuthor;
+    private boolean cachedStaticNextHover;
+    private boolean cachedStaticFullscreenHover;
+    private float cachedStaticFullscreenAlpha;
+    private boolean renderingStaticBackgroundLayer;
+    private boolean renderingStaticForegroundLayer;
     private static final float PANEL_HEART_SCALE = 1.12f;
     private static final int FULLSCREEN_BTN_SIZE = 28;
     private static final int FULLSCREEN_BTN_PAD = 10;
@@ -122,7 +136,10 @@ public class HeaderPanel extends JPanel {
 
                 boolean hand = overNext || overFullscreen;
                 setCursor(hand ? Cursor.getPredefinedCursor(Cursor.HAND_CURSOR) : Cursor.getDefaultCursor());
-                if (repaintNeeded) repaint();
+                if (repaintNeeded) {
+                    invalidateStaticLayer();
+                    repaint();
+                }
             }
 
             @Override public void mouseExited(MouseEvent e) {
@@ -134,7 +151,10 @@ public class HeaderPanel extends JPanel {
                 nextHover = false;
                 fullscreenHover = false;
                 setCursor(Cursor.getDefaultCursor());
-                if (repaintNeeded) repaint();
+                if (repaintNeeded) {
+                    invalidateStaticLayer();
+                    repaint();
+                }
             }
 
             @Override public void mouseClicked(MouseEvent e) {
@@ -154,6 +174,7 @@ public class HeaderPanel extends JPanel {
     }
     
     public void startAnimation() {
+        invalidateStaticLayer();
         lastPulseNanos = 0L;
         beatClockSec = 0f;
         spring = 0f;
@@ -167,6 +188,7 @@ public class HeaderPanel extends JPanel {
                     textAlpha = 1f;
                     fadeTimer.stop();
                 }
+                invalidateStaticLayer();
                 repaint();
             }
         });
@@ -174,7 +196,12 @@ public class HeaderPanel extends JPanel {
         
         // Check if main menu animations are disabled before starting pulse animation
         if (!SettingsStore.get().isMainMenuAnimationsDisabled()) {
-            pulseTimer = new Timer(AppPerf.getAnimationDelay(), new ActionListener() { // centralized FPS
+            // This is a subtle decorative pulse, not scrolling or direct input.
+            // Capping it at 30 Hz on Intel saves a sustained render core while
+            // keeping interaction and the rest of the UI at the display cadence.
+            int pulseDelay = AppPerf.getAnimationDelay();
+            if (NativeAccess.isIntelMac()) pulseDelay = Math.max(pulseDelay, 33);
+            pulseTimer = new Timer(pulseDelay, new ActionListener() {
                 public void actionPerformed(ActionEvent e) {
                     long now = System.nanoTime();
                     if (lastPulseNanos == 0L) {
@@ -183,7 +210,11 @@ public class HeaderPanel extends JPanel {
                     float dt = (now - lastPulseNanos) / 1_000_000_000f;
                     lastPulseNanos = now;
                     advancePulse(dt);
-                    repaint();
+                    if (Float.isNaN(lastPaintedHeartScale)
+                            || Math.abs(heartScale - lastPaintedHeartScale) >= 0.001f) {
+                        lastPaintedHeartScale = heartScale;
+                        repaintHeartRegion();
+                    }
                 }
             });
             pulseTimer.setCoalesce(true);
@@ -217,7 +248,11 @@ public class HeaderPanel extends JPanel {
 
         // Exponential damping per elapsed time instead of per frame.
         float damping = (float) Math.pow(0.90f, dt * 60f);
-        spring = NativeAccess.springDecay(spring, damping, 0.0008f);
+        // A native call costs far more than this single multiply at animation
+        // cadence. Keep tiny scalar work local; native acceleration is reserved
+        // for bulk operations where crossing the FFM boundary pays off.
+        spring *= damping;
+        if (Math.abs(spring) < 0.0008f) spring = 0f;
 
         float targetScale = 1f + beatDrive * 0.11f + spring * 0.95f;
         float follow = Math.min(1f, dt * 15f);
@@ -249,11 +284,13 @@ public class HeaderPanel extends JPanel {
         float target = show ? 1f : 0f;
         if (Math.abs(fullscreenAlpha - target) < 0.01f) {
             fullscreenAlpha = target;
+            invalidateStaticLayer();
             repaint();
             return;
         }
         if (SettingsStore.get().isMainMenuAnimationsDisabled() || SettingsStore.get().isAnimationsDisabled()) {
             fullscreenAlpha = target;
+            invalidateStaticLayer();
             repaint();
             return;
         }
@@ -272,6 +309,7 @@ public class HeaderPanel extends JPanel {
                 float eased = NativeAccess.easeSmoothstep(Math.max(0f, Math.min(1f, t)));
                 fullscreenAlpha = start + (target - start) * eased;
             }
+            invalidateStaticLayer();
             repaint();
         });
         fullscreenFadeTimer.setCoalesce(true);
@@ -315,6 +353,7 @@ public class HeaderPanel extends JPanel {
                     quoteFadeTimer.stop();
                 }
             }
+            invalidateStaticLayer();
             repaint();
         });
         quoteFadeTimer.start();
@@ -322,12 +361,27 @@ public class HeaderPanel extends JPanel {
     
     @Override
     protected void paintComponent(Graphics g) {
-        super.paintComponent(g);
+        if (!renderingStaticForegroundLayer) super.paintComponent(g);
         Graphics2D g2 = (Graphics2D) g.create();
         g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
         
         int width = getWidth();
         int height = getHeight();
+        if (!renderingStaticBackgroundLayer && !renderingStaticForegroundLayer
+                && width > 0 && height > 0 && textAlpha >= 0.999f) {
+            double scaleX = Math.max(1.0, Math.abs(g2.getTransform().getScaleX()));
+            double scaleY = Math.max(1.0, Math.abs(g2.getTransform().getScaleY()));
+            if (!isStaticLayerValid(width, height, scaleX, scaleY)) {
+                rebuildStaticLayer(width, height, scaleX, scaleY);
+            }
+            if (cachedStaticBackgroundLayer != null && cachedStaticForegroundLayer != null) {
+                g2.drawImage(cachedStaticBackgroundLayer, 0, 0, width, height, null);
+                paintAnimatedHeart(g2, width, height);
+                g2.drawImage(cachedStaticForegroundLayer, 0, 0, width, height, null);
+                g2.dispose();
+                return;
+            }
+        }
         if (width > 0 && height > 0) {
             g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
             g2.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_ON);
@@ -381,88 +435,21 @@ public class HeaderPanel extends JPanel {
             Rectangle panelRect = computePanelRect(width, height, titleBounds, quoteBounds, authorBounds, heartBounds, nextHit);
             panelRectCache = panelRect;
             updateFullscreenHit(panelRect);
-            paintFrostedPanel(g2, panelRect, textAlpha * 0.72f, accent);
+            if (!renderingStaticForegroundLayer) {
+                paintFrostedPanel(g2, panelRect, textAlpha * 0.72f, accent);
+            }
 
-            if (cachedHeart == null || cachedW != width || cachedH != height || cachedAccent == null || !cachedAccent.equals(accent)) {
-                cachedW = width;
-                cachedH = height;
-                cachedAccent = accent;
-                BufferedImage img = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
-                Graphics2D cg = img.createGraphics();
-                cg.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                AffineTransform at = cg.getTransform();
-                cg.translate(width / 2, height / 2 - 10);
-                Shape heart0 = createHeartShape();
-                Rectangle b0 = heart0.getBounds();
-                Graphics2D gS = (Graphics2D) cg.create();
-                gS.translate(0, 4);
-                Color sc = new Color(0, 0, 0, 40);
-                for (int i = 0; i < 3; i++) {
-                    gS.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, 0.25f - i*0.06f));
-                    gS.translate(0, 1);
-                    gS.setColor(sc);
-                    gS.fill(heart0);
-                }
-                gS.dispose();
-                float cx0 = b0.x + b0.width * 0.45f;
-                float cy0 = b0.y + b0.height * 0.35f;
-                float r0 = Math.max(b0.width, b0.height) * 0.75f;
-                Color light0 = AccentColorUtil.lighten(accent, 0.45f);
-                Color dark0  = AccentColorUtil.darken(accent, 0.30f);
-                RadialGradientPaint hp = new RadialGradientPaint(
-                    new Point2D.Float(cx0, cy0), r0,
-                    new float[]{0f, 1f},
-                    new Color[]{
-                        new Color(light0.getRed(), light0.getGreen(), light0.getBlue(), 210),
-                        new Color(dark0.getRed(),  dark0.getGreen(),  dark0.getBlue(),  190)
-                    }
-                );
-                cg.setPaint(hp);
-                cg.fill(heart0);
-                cg.setStroke(new BasicStroke(2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-                cg.setColor(new Color(255, 255, 255, 28));
-                cg.draw(heart0);
-                Shape oc = cg.getClip();
-                cg.setClip(heart0);
-                LinearGradientPaint hl = new LinearGradientPaint(
-                    new Point2D.Float(b0.x, b0.y),
-                    new Point2D.Float(b0.x, b0.y + b0.height * 0.35f),
-                    new float[]{0f, 1f},
-                    new Color[]{new Color(255,255,255,80), new Color(255,255,255,0)}
-                );
-                cg.setPaint(hl);
-                cg.fill(new Rectangle2D.Float(b0.x, b0.y, b0.width, (float)(b0.height * 0.35)));
-                cg.setClip(oc);
-                cg.setTransform(at);
-                cg.dispose();
-                cachedHeart = img;
+            if (!renderingStaticBackgroundLayer && !renderingStaticForegroundLayer) {
+                paintAnimatedHeart(g2, width, height);
             }
-            AffineTransform old = g2.getTransform();
-            g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, Math.max(0f, Math.min(1f, textAlpha))));
-            g2.translate(width / 2, height / 2 - 10);
-            g2.scale(heartScale, heartScale);
-            g2.drawImage(cachedHeart, -width/2, -(height/2 - 10), null);
-            Shape heart = createHeartShape();
-            Rectangle bounds = heart.getBounds();
-            if (spring > 0f) {
-                Graphics2D gGlow = (Graphics2D) g2.create();
-                float glowAlpha = Math.min(0.35f, spring * 2.5f);
-                gGlow.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, glowAlpha));
-                float glowR = Math.max(bounds.width, bounds.height) * 0.95f;
-                RadialGradientPaint glowPaint = new RadialGradientPaint(
-                    new Point2D.Float(bounds.x + bounds.width/2f, bounds.y + bounds.height/2f), glowR,
-                    new float[]{0f, 1f},
-                    new Color[]{
-                        new Color(AccentColorUtil.lighten(accent, 0.40f).getRed(), AccentColorUtil.lighten(accent, 0.40f).getGreen(), AccentColorUtil.lighten(accent, 0.40f).getBlue(), 140),
-                        new Color(AccentColorUtil.lighten(accent, 0.40f).getRed(), AccentColorUtil.lighten(accent, 0.40f).getGreen(), AccentColorUtil.lighten(accent, 0.40f).getBlue(), 0)
-                    }
-                );
-                gGlow.setPaint(glowPaint);
-                gGlow.fill(new Ellipse2D.Float(bounds.x - glowR*0.15f, bounds.y - glowR*0.15f, bounds.width + glowR*0.3f, bounds.height + glowR*0.3f));
-                gGlow.dispose();
+            if (renderingStaticBackgroundLayer) {
+                g2.dispose();
+                return;
             }
-            g2.setTransform(old);
-        
+            /*
+             * The heart is the only continuously animated element. Everything
+             * below is eligible for the static-layer cache above.
+             */
             // ECG trace rendering removed
 
         // Apply overall alpha for fade-in
@@ -659,6 +646,173 @@ public class HeaderPanel extends JPanel {
     }
 
     
+
+    private void invalidateStaticLayer() {
+        if (cachedStaticBackgroundLayer != null) cachedStaticBackgroundLayer.flush();
+        if (cachedStaticForegroundLayer != null) cachedStaticForegroundLayer.flush();
+        cachedStaticBackgroundLayer = null;
+        cachedStaticForegroundLayer = null;
+    }
+
+    private void repaintHeartRegion() {
+        int regionW = 200;
+        int regionH = Math.min(getHeight(), 150);
+        int x = Math.max(0, getWidth() / 2 - regionW / 2);
+        int y = Math.max(0, getHeight() / 2 - 10 - regionH / 2);
+        repaint(x, y, Math.min(regionW, getWidth() - x), Math.min(regionH, getHeight() - y));
+    }
+
+    private boolean isStaticLayerValid(
+            int width, int height, double scaleX, double scaleY) {
+        return cachedStaticBackgroundLayer != null
+            && cachedStaticForegroundLayer != null
+            && cachedStaticW == width
+            && cachedStaticH == height
+            && Math.abs(cachedStaticScaleX - scaleX) < 0.01
+            && Math.abs(cachedStaticScaleY - scaleY) < 0.01
+            && java.util.Objects.equals(cachedStaticQuote, quote)
+            && java.util.Objects.equals(cachedStaticAuthor, quoteAuthor)
+            && cachedStaticNextHover == nextHover
+            && cachedStaticFullscreenHover == fullscreenHover
+            && Math.abs(cachedStaticFullscreenAlpha - fullscreenAlpha) < 0.001f;
+    }
+
+    private void rebuildStaticLayer(
+            int width, int height, double scaleX, double scaleY) {
+        int pixelW = Math.max(1, (int) Math.ceil(width * scaleX));
+        int pixelH = Math.max(1, (int) Math.ceil(height * scaleY));
+        BufferedImage background = new BufferedImage(
+            pixelW, pixelH, BufferedImage.TYPE_INT_ARGB_PRE);
+        Graphics2D bg = background.createGraphics();
+        bg.scale(scaleX, scaleY);
+        bg.setClip(0, 0, width, height);
+        renderingStaticBackgroundLayer = true;
+        try {
+            paintComponent(bg);
+        } finally {
+            renderingStaticBackgroundLayer = false;
+            bg.dispose();
+        }
+
+        BufferedImage foreground = new BufferedImage(
+            pixelW, pixelH, BufferedImage.TYPE_INT_ARGB_PRE);
+        Graphics2D fg = foreground.createGraphics();
+        fg.scale(scaleX, scaleY);
+        fg.setClip(0, 0, width, height);
+        renderingStaticForegroundLayer = true;
+        try {
+            paintComponent(fg);
+        } finally {
+            renderingStaticForegroundLayer = false;
+            fg.dispose();
+        }
+
+        if (cachedStaticBackgroundLayer != null) cachedStaticBackgroundLayer.flush();
+        if (cachedStaticForegroundLayer != null) cachedStaticForegroundLayer.flush();
+        cachedStaticBackgroundLayer = background;
+        cachedStaticForegroundLayer = foreground;
+        cachedStaticW = width;
+        cachedStaticH = height;
+        cachedStaticScaleX = scaleX;
+        cachedStaticScaleY = scaleY;
+        cachedStaticQuote = quote;
+        cachedStaticAuthor = quoteAuthor;
+        cachedStaticNextHover = nextHover;
+        cachedStaticFullscreenHover = fullscreenHover;
+        cachedStaticFullscreenAlpha = fullscreenAlpha;
+    }
+
+    private void paintAnimatedHeart(Graphics2D g2, int width, int height) {
+        final int heartImageW = 160;
+        final int heartImageH = 140;
+        if (cachedHeart == null || cachedW != heartImageW || cachedH != heartImageH
+                || cachedAccent == null || !cachedAccent.equals(accent)) {
+            cachedW = heartImageW;
+            cachedH = heartImageH;
+            cachedAccent = accent;
+            BufferedImage img = new BufferedImage(
+                heartImageW, heartImageH, BufferedImage.TYPE_INT_ARGB_PRE);
+            Graphics2D cg = img.createGraphics();
+            cg.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            cg.translate(heartImageW / 2.0, heartImageH / 2.0);
+            Shape heart = createHeartShape();
+            Rectangle bounds = heart.getBounds();
+
+            Graphics2D shadow = (Graphics2D) cg.create();
+            shadow.translate(0, 4);
+            for (int i = 0; i < 3; i++) {
+                shadow.setComposite(AlphaComposite.getInstance(
+                    AlphaComposite.SRC_OVER, 0.25f - i * 0.06f));
+                shadow.translate(0, 1);
+                shadow.setColor(new Color(0, 0, 0, 40));
+                shadow.fill(heart);
+            }
+            shadow.dispose();
+
+            float cx = bounds.x + bounds.width * 0.45f;
+            float cy = bounds.y + bounds.height * 0.35f;
+            float radius = Math.max(bounds.width, bounds.height) * 0.75f;
+            Color light = AccentColorUtil.lighten(accent, 0.45f);
+            Color dark = AccentColorUtil.darken(accent, 0.30f);
+            cg.setPaint(new RadialGradientPaint(
+                new Point2D.Float(cx, cy), radius,
+                new float[]{0f, 1f},
+                new Color[]{
+                    new Color(light.getRed(), light.getGreen(), light.getBlue(), 210),
+                    new Color(dark.getRed(), dark.getGreen(), dark.getBlue(), 190)
+                }));
+            cg.fill(heart);
+            cg.setStroke(new BasicStroke(2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            cg.setColor(new Color(255, 255, 255, 28));
+            cg.draw(heart);
+
+            Shape oldClip = cg.getClip();
+            cg.setClip(heart);
+            cg.setPaint(new LinearGradientPaint(
+                new Point2D.Float(bounds.x, bounds.y),
+                new Point2D.Float(bounds.x, bounds.y + bounds.height * 0.35f),
+                new float[]{0f, 1f},
+                new Color[]{new Color(255, 255, 255, 80), new Color(255, 255, 255, 0)}));
+            cg.fill(new Rectangle2D.Float(
+                bounds.x, bounds.y, bounds.width, bounds.height * 0.35f));
+            cg.setClip(oldClip);
+            cg.dispose();
+            cachedHeart = img;
+        }
+
+        Graphics2D heartGraphics = (Graphics2D) g2.create();
+        heartGraphics.setComposite(AlphaComposite.getInstance(
+            AlphaComposite.SRC_OVER, Math.max(0f, Math.min(1f, textAlpha))));
+        heartGraphics.translate(width / 2.0, height / 2.0 - 10);
+        heartGraphics.scale(heartScale, heartScale);
+        heartGraphics.drawImage(
+            cachedHeart, -cachedHeart.getWidth() / 2, -cachedHeart.getHeight() / 2, null);
+
+        Shape heart = createHeartShape();
+        Rectangle bounds = heart.getBounds();
+        if (spring > 0f) {
+            float glowAlpha = Math.min(0.35f, spring * 2.5f);
+            heartGraphics.setComposite(AlphaComposite.getInstance(
+                AlphaComposite.SRC_OVER, glowAlpha));
+            float glowR = Math.max(bounds.width, bounds.height) * 0.95f;
+            Color glow = AccentColorUtil.lighten(accent, 0.40f);
+            heartGraphics.setPaint(new RadialGradientPaint(
+                new Point2D.Float(
+                    bounds.x + bounds.width / 2f, bounds.y + bounds.height / 2f),
+                glowR,
+                new float[]{0f, 1f},
+                new Color[]{
+                    new Color(glow.getRed(), glow.getGreen(), glow.getBlue(), 140),
+                    new Color(glow.getRed(), glow.getGreen(), glow.getBlue(), 0)
+                }));
+            heartGraphics.fill(new Ellipse2D.Float(
+                bounds.x - glowR * 0.15f,
+                bounds.y - glowR * 0.15f,
+                bounds.width + glowR * 0.3f,
+                bounds.height + glowR * 0.3f));
+        }
+        heartGraphics.dispose();
+    }
 
     private Shape createHeartShape() {
         Path2D.Double path = new Path2D.Double();

@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #ifndef _WIN32
 #include <limits.h>
@@ -40,6 +41,7 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #endif
 
 static int failures = 0;
@@ -374,6 +376,38 @@ int main(void) {
                 fprintf(stderr, "[FAIL] simjot_binary_health: call failed\n");
                 failures++;
             }
+
+#ifdef __APPLE__
+            /* Upload acknowledgement must not retrigger FSEvents by touching mtime. */
+            struct timeval old_times[2];
+            old_times[0].tv_sec = time(NULL) - 3600;
+            old_times[0].tv_usec = 0;
+            old_times[1] = old_times[0];
+            struct stat before_upload;
+            struct stat after_upload;
+            simjot_sync_batch_clear();
+            if (utimes(tmp_path, old_times) == 0
+                    && stat(tmp_path, &before_upload) == 0
+                    && simjot_sync_batch_add(tmp_path, 1, 1) == 1) {
+                int32_t succeeded = 0;
+                int32_t failed = 0;
+                int32_t processed = simjot_sync_batch_execute(
+                    1, 1000, &succeeded, &failed);
+                if (stat(tmp_path, &after_upload) == 0
+                        && processed == 1 && succeeded == 1 && failed == 0
+                        && before_upload.st_mtimespec.tv_sec == after_upload.st_mtimespec.tv_sec
+                        && before_upload.st_mtimespec.tv_nsec == after_upload.st_mtimespec.tv_nsec) {
+                    printf("[OK] simjot_sync_batch upload preserves mtime\n");
+                } else {
+                    fprintf(stderr, "[FAIL] simjot_sync_batch upload changed mtime\n");
+                    failures++;
+                }
+            } else {
+                fprintf(stderr, "[FAIL] simjot_sync_batch upload test setup\n");
+                failures++;
+            }
+            simjot_sync_batch_clear();
+#endif
         } else {
             fprintf(stderr, "[FAIL] write temp file for sha256\n");
             failures++;
