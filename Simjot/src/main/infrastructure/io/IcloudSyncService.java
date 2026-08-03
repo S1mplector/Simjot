@@ -31,11 +31,18 @@ public final class IcloudSyncService {
     private static final int KEYFILE_TOUCH_LIMIT = 64 * 1024;
     private static final int KEYFILE_WAIT_SLEEP_MS = 150;
     private static final AtomicBoolean RUNNING = new AtomicBoolean(false);
+    private static final AtomicBoolean SYNC_MANAGER_STARTING = new AtomicBoolean(false);
     private static volatile long lastWarmupMs = 0L;
     private static volatile long lastConflictScanMs = 0L;
     private static volatile boolean syncManagerInitialized = false;
     private static final ExecutorService EXEC = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "IcloudPrefetch");
+        t.setDaemon(true);
+        t.setPriority(Thread.MIN_PRIORITY);
+        return t;
+    });
+    private static final ExecutorService SYNC_INIT_EXEC = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "CloudSync-Init");
         t.setDaemon(true);
         t.setPriority(Thread.MIN_PRIORITY);
         return t;
@@ -77,6 +84,27 @@ public final class IcloudSyncService {
                 }
             });
         }
+    }
+
+    /**
+     * Initialize cloud watching without holding up Swing startup. Native watcher
+     * registration can wait on File Provider when iCloud is busy, so it must not
+     * run on the event-dispatch thread.
+     */
+    public static void initializeSyncManagerAsync(File root) {
+        if (root == null || !AppDirectories.isIcloudRoot(root)) return;
+        if (syncManagerInitialized) return;
+        if (!SYNC_MANAGER_STARTING.compareAndSet(false, true)) return;
+
+        SYNC_INIT_EXEC.execute(() -> {
+            try {
+                initializeSyncManager(root);
+            } catch (Throwable t) {
+                IoLog.warn("icloud-sync", "Background sync initialization failed: " + t.getMessage(), t);
+            } finally {
+                SYNC_MANAGER_STARTING.set(false);
+            }
+        });
     }
     
     /**
@@ -304,6 +332,7 @@ public final class IcloudSyncService {
         if (root == null) return;
         if (!AppDirectories.isIcloudRoot(root)) return;
         int timeout = Math.max(0, timeoutMs);
+        long deadlineNanos = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(timeout);
         File[] keyFiles = new File[] {
             new File(root, "notebooks.json"),
             new File(new File(root, "settings"), "preferences.properties"),
@@ -316,7 +345,11 @@ public final class IcloudSyncService {
                 if (file == null) continue;
                 try { NativeAccess.startMacIcloudDownload(file.getAbsolutePath()); } catch (Throwable ignored) {}
                 if (timeout > 0) {
-                    try { NativeAccess.ensureMacIcloudDownloaded(file.getAbsolutePath(), timeout); } catch (Throwable ignored) {}
+                    long remainingNanos = deadlineNanos - System.nanoTime();
+                    if (remainingNanos <= 0L) continue;
+                    int remainingMs = (int) Math.max(1L,
+                            java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(remainingNanos));
+                    try { NativeAccess.ensureMacIcloudDownloaded(file.getAbsolutePath(), remainingMs); } catch (Throwable ignored) {}
                 }
             }
             return;

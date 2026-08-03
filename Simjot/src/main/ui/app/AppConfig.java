@@ -332,23 +332,11 @@ public final class AppConfig {
             NativeAccess.startMacIcloudDownload(setupMarker.getAbsolutePath());
         } catch (Throwable ignored) {}
         try {
-            IcloudSyncService.ensureKeyFilesAvailable(root, 1500);
-        } catch (Throwable ignored) {}
-        try {
             IcloudSyncService.warmupRoot(root);
         } catch (Throwable ignored) {}
         try {
-            IcloudSyncService.initializeSyncManager(root);
+            IcloudSyncService.initializeSyncManagerAsync(root);
         } catch (Throwable ignored) {}
-        
-        // Initialize menu bar service (macOS only) when enabled
-        try {
-            if (main.core.service.SettingsStore.get().isMenuBarServiceEnabled()) {
-                initMenuBarService();
-            }
-        } catch (Throwable t) {
-            main.infrastructure.io.IoLog.warn("menubar", "Menu bar init failed: " + t.getMessage(), t);
-        }
     }
     
     public static void initMenuBarService() {
