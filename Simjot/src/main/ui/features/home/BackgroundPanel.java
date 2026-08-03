@@ -30,6 +30,8 @@ public class BackgroundPanel extends JPanel {
 	private int cachedX = 0;
 	private int cachedY = 0;
 	private float cachedOpacity = -1f;
+	private Color cachedAtmosphereAccent;
+	private boolean cachedPlainWhite;
 	// Optional per-instance override for opacity; if non-null, used instead of SettingsStore
 	private Float opacityOverride = null;
 	// Debounce timer for resize/opacity changes to recompute cachedScaled off-EDT
@@ -94,6 +96,7 @@ public class BackgroundPanel extends JPanel {
 	
 	private void clearBackground() {
 		backgroundImage = null;
+		if (cachedScaled != null) cachedScaled.flush();
 		cachedScaled = null;
 		cachedOpacity = -1f;
 		repaint();
@@ -105,6 +108,7 @@ public class BackgroundPanel extends JPanel {
 	 */
 	public void setOpacityOverride(Float value){
 		this.opacityOverride = value;
+		if (this.cachedScaled != null) this.cachedScaled.flush();
 		this.cachedScaled = null;
 		this.cachedOpacity = -1f;
 		scheduleRecompute();
@@ -126,6 +130,7 @@ public class BackgroundPanel extends JPanel {
 		g2.drawImage(img,0,0,null);
 		g2.dispose();
 		backgroundImage = applyBlur(src);
+		if (cachedScaled != null) cachedScaled.flush();
 		cachedScaled=null;
 		scheduleRecompute();
 	}
@@ -190,6 +195,7 @@ public class BackgroundPanel extends JPanel {
 		}
 		cachedPanelW = cachedPanelH = -1;
 		cachedOpacity = -1f;
+		cachedAtmosphereAccent = null;
 	}
 	
 	// Recompute the cached scaled image off-EDT
@@ -200,6 +206,9 @@ public class BackgroundPanel extends JPanel {
 		currentWorker = new SwingWorker<BufferedImage, Void>() {
 			private int renderPanelW;
 			private int renderPanelH;
+			private float renderOpacity;
+			private Color renderAccent;
+			private boolean renderPlainWhite;
 
 			@Override
 			protected BufferedImage doInBackground() {
@@ -215,8 +224,16 @@ public class BackgroundPanel extends JPanel {
 				renderPanelH = panelH;
 				// Get current opacity setting (per-instance override takes precedence)
 				float currentOpacity = (opacityOverride != null) ? opacityOverride : SettingsStore.get().getBackgroundOpacity();
+				Color atmosphereAccent = Theme.getChromeAccent();
+				boolean plainWhite = Theme.isPlainWhite();
+				renderOpacity = currentOpacity;
+				renderAccent = atmosphereAccent;
+				renderPlainWhite = plainWhite;
 				// If opacity changed or we don't have a cached image, update the cache
-				if (cachedScaled == null || panelW != cachedPanelW || panelH != cachedPanelH || currentOpacity != cachedOpacity) {
+				if (cachedScaled == null || panelW != cachedPanelW || panelH != cachedPanelH
+						|| currentOpacity != cachedOpacity
+						|| !java.util.Objects.equals(atmosphereAccent, cachedAtmosphereAccent)
+						|| plainWhite != cachedPlainWhite) {
 					int imgW = backgroundImage.getWidth(BackgroundPanel.this);
 					int imgH = backgroundImage.getHeight(BackgroundPanel.this);
 					if (imgW <= 0 || imgH <= 0) return null;
@@ -224,16 +241,24 @@ public class BackgroundPanel extends JPanel {
 					double scale = Math.max((double) panelW / imgW, (double) panelH / imgH);
 					int drawW = (int) Math.ceil(imgW * scale);
 					int drawH = (int) Math.ceil(imgH * scale);
-					// Create a new image with the current opacity
-					BufferedImage tmp = new BufferedImage(drawW, drawH, BufferedImage.TYPE_INT_ARGB);
+					int x = (panelW - drawW) / 2;
+					int y = (panelH - drawH) / 2;
+					// Flatten the entire static background into one opaque surface. This
+					// includes the atmosphere so small child repaints do one clipped blit
+					// instead of rebuilding several full-panel gradients on the EDT.
+					BufferedImage tmp = new BufferedImage(panelW, panelH, BufferedImage.TYPE_INT_RGB);
 					Graphics2D cg = tmp.createGraphics();
+					cg.setColor(getBackground());
+					cg.fillRect(0, 0, panelW, panelH);
 					// Set the composite with the current opacity
 					AlphaComposite ac = AlphaComposite.getInstance(AlphaComposite.SRC_OVER, currentOpacity);
 					cg.setComposite(ac);
 					// Draw the image with the applied opacity
 					cg.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
 					cg.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
-					cg.drawImage(backgroundImage, 0, 0, drawW, drawH, BackgroundPanel.this);
+					cg.drawImage(backgroundImage, x, y, drawW, drawH, BackgroundPanel.this);
+					cg.setComposite(AlphaComposite.SrcOver);
+					paintAeroAtmosphere(cg, panelW, panelH, currentOpacity, atmosphereAccent, plainWhite);
 					cg.dispose();
 					return tmp;
 				}
@@ -244,18 +269,24 @@ public class BackgroundPanel extends JPanel {
 				try {
 					BufferedImage result = get();
 					if (result != null) {
+						BufferedImage previous = cachedScaled;
 						cachedScaled = result;
 						cachedPanelW = renderPanelW;
 						cachedPanelH = renderPanelH;
-						cachedX = (renderPanelW - result.getWidth()) / 2;
-						cachedY = (renderPanelH - result.getHeight()) / 2;
-						cachedOpacity = (opacityOverride != null) ? opacityOverride : SettingsStore.get().getBackgroundOpacity();
+						cachedX = 0;
+						cachedY = 0;
+						cachedOpacity = renderOpacity;
+						cachedAtmosphereAccent = renderAccent;
+						cachedPlainWhite = renderPlainWhite;
+						if (previous != null && previous != result) previous.flush();
 						repaint();
 					}
+				} catch (java.util.concurrent.CancellationException ignored) {
+					// A newer resize/background request superseded this render.
 				} catch (Exception e) {
 					e.printStackTrace();
 				}
-				currentWorker = null;
+				if (currentWorker == this) currentWorker = null;
 			}
 		};
 		currentWorker.execute();
@@ -273,14 +304,21 @@ public class BackgroundPanel extends JPanel {
             float currentOpacity = (opacityOverride != null) ? opacityOverride : SettingsStore.get().getBackgroundOpacity();
 
             // If cache invalid, schedule a background recompute
-            if (cachedScaled == null || panelW != cachedPanelW || panelH != cachedPanelH || currentOpacity != cachedOpacity) {
-                scheduleRecompute();
-            }
+			Color atmosphereAccent = Theme.getChromeAccent();
+			boolean plainWhite = Theme.isPlainWhite();
+			boolean cacheValid = cachedScaled != null
+					&& panelW == cachedPanelW && panelH == cachedPanelH
+					&& currentOpacity == cachedOpacity
+					&& java.util.Objects.equals(atmosphereAccent, cachedAtmosphereAccent)
+					&& plainWhite == cachedPlainWhite;
+			if (!cacheValid && currentWorker == null && resizeDebounce == null) {
+				scheduleRecompute();
+			}
 
             // Draw cached if available and fully covering. If underfills (edge case), draw a direct scaled fallback.
-            if (cachedScaled != null && cachedScaled.getWidth() >= panelW && cachedScaled.getHeight() >= panelH) {
-                g.drawImage(cachedScaled, cachedX, cachedY, this);
-            } else {
+			if (cacheValid) {
+				g.drawImage(cachedScaled, cachedX, cachedY, this);
+			} else {
                 int imgW = backgroundImage.getWidth(this);
                 int imgH = backgroundImage.getHeight(this);
                 if (imgW > 0 && imgH > 0) {
@@ -298,18 +336,21 @@ public class BackgroundPanel extends JPanel {
                 }
             }
 
-            Graphics2D overlay = (Graphics2D) g.create();
-            paintAeroAtmosphere(overlay, panelW, panelH, currentOpacity);
-            overlay.dispose();
-        }
+			if (!cacheValid) {
+				Graphics2D overlay = (Graphics2D) g.create();
+				paintAeroAtmosphere(overlay, panelW, panelH, currentOpacity,
+					atmosphereAccent, plainWhite);
+				overlay.dispose();
+			}
+		}
     }
 
-    private void paintAeroAtmosphere(Graphics2D g2, int panelW, int panelH, float opacity) {
-        if (panelW <= 0 || panelH <= 0) return;
-        if (Theme.isPlainWhite()) return;
+	private void paintAeroAtmosphere(Graphics2D g2, int panelW, int panelH, float opacity,
+			Color accent, boolean plainWhite) {
+		if (panelW <= 0 || panelH <= 0) return;
+		if (plainWhite) return;
 
-        Color accent = Theme.getChromeAccent();
-        float strength = Math.max(0.14f, Math.min(0.34f, 0.16f + opacity * 0.18f));
+		float strength = Math.max(0.14f, Math.min(0.34f, 0.16f + opacity * 0.18f));
         g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
 
         RadialGradientPaint skyBloom = new RadialGradientPaint(
