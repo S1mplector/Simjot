@@ -72,8 +72,8 @@ public class NotebookInfo {
         this.iconId = iconId == null ? "legacy" : iconId;
         this.description = description == null ? "" : description;
         this.accentColor = accentColor;
-        this.clusterId = clusterId;
-        this.customIconPath = customIconPath;
+        this.clusterId = blankToNull(clusterId);
+        this.customIconPath = blankToNull(customIconPath);
         this.backgroundImagePath = blankToNull(backgroundImagePath);
         this.coverImagePath = blankToNull(coverImagePath);
         this.editorFontFamily = blankToNull(editorFontFamily);

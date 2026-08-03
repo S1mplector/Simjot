@@ -16,6 +16,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -104,5 +105,29 @@ class NotebookStoreTest {
         assertTrue(Files.exists(savedRegistry));
         String persisted = Files.readString(savedRegistry);
         assertTrue(persisted.contains("\"name\":\"Thoughts\""));
+    }
+
+    @Test
+    @DisplayName("does not rewrite a stable notebook registry")
+    void leavesStableRegistryUntouched(@TempDir Path tempDir) throws IOException {
+        AppDirectories.setRoot(tempDir.toFile());
+        Path dailyFolder = Files.createDirectories(tempDir.resolve("notebooks/Daily"));
+        Files.writeString(dailyFolder.resolve("20260101_120000.note"), "entry");
+
+        Path registry = tempDir.resolve("notebooks.json");
+        Files.writeString(
+                registry,
+                """
+                [
+                  {"name":"Daily","type":"JOURNAL","folder":"notebooks/Daily","created":1,"iconId":"notebook","description":"","accentColor":-1}
+                ]
+                """);
+        FileTime originalTime = FileTime.fromMillis(1_600_000_000_000L);
+        Files.setLastModifiedTime(registry, originalTime);
+
+        NotebookStore store = new NotebookStore();
+
+        assertEquals(1, store.list().size());
+        assertEquals(originalTime, Files.getLastModifiedTime(registry));
     }
 }
