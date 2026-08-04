@@ -184,6 +184,13 @@ public final class HardwareProfile {
                 totalMemoryMB >= 8000 && processorCount >= 4) {
                 return PerformanceTier.MEDIUM;
             }
+            // The fast Java startup probe cannot expose the exact Intel model,
+            // but core count and physical memory are enough to avoid treating a
+            // capable Mac as low-end while native hardware detection warms up.
+            if (cpuBrand.contains("unknown model") &&
+                totalMemoryMB >= 8000 && processorCount >= 4) {
+                return PerformanceTier.MEDIUM;
+            }
             // Low: older i-series or low RAM
             if (totalMemoryMB >= 4000 && processorCount >= 2) {
                 return PerformanceTier.LOW;

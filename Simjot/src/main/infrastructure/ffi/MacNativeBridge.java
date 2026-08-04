@@ -63,77 +63,77 @@ public final class MacNativeBridge {
         if (handlesInitialized) return;
 
         SymbolLookup lookup = NativeAccess.symbolLookup();
-        if (lookup != null) {
-            spotlightSearchHandle = optionalHandle(
-                    lookup,
-                    "simjot_macos_spotlight_search",
-                    FunctionDescriptor.of(
-                            ValueLayout.JAVA_INT,
-                            ValueLayout.ADDRESS,
-                            ValueLayout.ADDRESS,
-                            ValueLayout.ADDRESS,
-                            ValueLayout.JAVA_INT,
-                            ValueLayout.JAVA_INT,
-                            ValueLayout.ADDRESS,
-                            ValueLayout.JAVA_INT));
+        if (lookup == null) return;
 
-            quickLookThumbnailHandle = optionalHandle(
-                    lookup,
-                    "simjot_macos_quicklook_thumbnail_png",
-                    FunctionDescriptor.of(
-                            ValueLayout.JAVA_INT,
-                            ValueLayout.ADDRESS,
-                            ValueLayout.JAVA_INT,
-                            ValueLayout.ADDRESS,
-                            ValueLayout.JAVA_INT));
+        spotlightSearchHandle = optionalHandle(
+            lookup,
+            "simjot_macos_spotlight_search",
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS,
+                ValueLayout.ADDRESS,
+                ValueLayout.ADDRESS,
+                ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS,
+                ValueLayout.JAVA_INT));
 
-            bookmarkCreateHandle = optionalHandle(
-                    lookup,
-                    "simjot_macos_bookmark_create",
-                    FunctionDescriptor.of(
-                            ValueLayout.JAVA_INT,
-                            ValueLayout.ADDRESS,
-                            ValueLayout.ADDRESS,
-                            ValueLayout.JAVA_INT));
+        quickLookThumbnailHandle = optionalHandle(
+            lookup,
+            "simjot_macos_quicklook_thumbnail_png",
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS,
+                ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS,
+                ValueLayout.JAVA_INT));
 
-            bookmarkResolveHandle = optionalHandle(
-                    lookup,
-                    "simjot_macos_bookmark_resolve",
-                    FunctionDescriptor.of(
-                            ValueLayout.JAVA_INT,
-                            ValueLayout.ADDRESS,
-                            ValueLayout.JAVA_INT,
-                            ValueLayout.ADDRESS,
-                            ValueLayout.JAVA_INT,
-                            ValueLayout.ADDRESS));
+        bookmarkCreateHandle = optionalHandle(
+            lookup,
+            "simjot_macos_bookmark_create",
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS,
+                ValueLayout.ADDRESS,
+                ValueLayout.JAVA_INT));
 
-            bookmarkStartHandle = optionalHandle(
-                    lookup,
-                    "simjot_macos_bookmark_start_access",
-                    FunctionDescriptor.of(
-                            ValueLayout.JAVA_INT,
-                            ValueLayout.ADDRESS,
-                            ValueLayout.JAVA_INT,
-                            ValueLayout.ADDRESS));
+        bookmarkResolveHandle = optionalHandle(
+            lookup,
+            "simjot_macos_bookmark_resolve",
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS,
+                ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS,
+                ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS));
 
-            bookmarkStopHandle = optionalHandle(
-                    lookup,
-                    "simjot_macos_bookmark_stop_access",
-                    FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG));
+        bookmarkStartHandle = optionalHandle(
+            lookup,
+            "simjot_macos_bookmark_start_access",
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS,
+                ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS));
 
-            powerAssertionBeginHandle = optionalHandle(
-                    lookup,
-                    "simjot_macos_power_assertion_begin",
-                    FunctionDescriptor.of(
-                            ValueLayout.JAVA_INT,
-                            ValueLayout.ADDRESS,
-                            ValueLayout.ADDRESS));
+        bookmarkStopHandle = optionalHandle(
+            lookup,
+            "simjot_macos_bookmark_stop_access",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG));
 
-            powerAssertionEndHandle = optionalHandle(
-                    lookup,
-                    "simjot_macos_power_assertion_end",
-                    FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG));
-        }
+        powerAssertionBeginHandle = optionalHandle(
+            lookup,
+            "simjot_macos_power_assertion_begin",
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS,
+                ValueLayout.ADDRESS));
+
+        powerAssertionEndHandle = optionalHandle(
+            lookup,
+            "simjot_macos_power_assertion_end",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG));
 
         handlesInitialized = true;
     }

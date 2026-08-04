@@ -22,6 +22,7 @@ import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.TimeUnit;
 
 import main.infrastructure.io.IoLog;
 import main.infrastructure.io.ResourceLoader;
@@ -46,8 +47,11 @@ public final class NativeAccess {
 
     private static volatile NativeLibrary library;
     private static volatile boolean attempted;
+    private static volatile boolean loading;
     private static volatile boolean dictReady;
     private static volatile boolean dictInitAttempted;
+    private static volatile long fallbackMemoryMb;
+    private static volatile String fallbackCpuBrand;
 
     private NativeAccess() {}
 
@@ -66,6 +70,53 @@ public final class NativeAccess {
 
     public static boolean isAvailable() {
         return library() != null;
+    }
+
+    /** Return whether asynchronous native initialization has completed. */
+    public static boolean isNativeReady() {
+        return library != null;
+    }
+
+    /** Keep early startup calls on Java fallbacks until the first window is ready. */
+    public static void deferWarmUp() {
+        if (!isEnabled() || !isFfmSupported() || library != null || attempted) return;
+        synchronized (LOCK) {
+            if (library == null && !attempted) attempted = true;
+        }
+    }
+
+    /** Start native binding generation without blocking the calling thread. */
+    public static void warmUpAsync() {
+        if (!isEnabled() || !isFfmSupported() || library != null || loading) return;
+        synchronized (LOCK) {
+            if (library != null || loading) return;
+            attempted = true;
+            loading = true;
+            try {
+                long startedAt = System.nanoTime();
+                Thread.ofPlatform()
+                    .daemon(true)
+                    .name("simjot-native-loader")
+                    .start(() -> {
+                        try {
+                            Thread.currentThread().setPriority(Math.max(
+                                Thread.MIN_PRIORITY, Thread.NORM_PRIORITY - 2));
+                            NativeLibrary loaded = loadConfiguredLibrary();
+                            library = loaded;
+                            if (loaded != null) {
+                                long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L;
+                                IoLog.info("native-ready", "Native acceleration ready in " + elapsedMs + "ms");
+                            }
+                        } finally {
+                            loading = false;
+                        }
+                    });
+            } catch (Throwable t) {
+                loading = false;
+                attempted = false;
+                IoLog.warn("native-load", "Could not start native library warm-up.", t);
+            }
+        }
     }
 
     public static SymbolLookup symbolLookup() {
@@ -1058,25 +1109,29 @@ public final class NativeAccess {
         }
     }
 
+    private static NativeLibrary loadConfiguredLibrary() {
+        String path = System.getProperty(PROP_PATH);
+        if (path == null || path.isBlank()) {
+            String env = System.getenv(ENV_PATH);
+            if (env != null && !env.isBlank()) path = env;
+        }
+        try {
+            return (path != null && !path.isBlank())
+                    ? NativeLibrary.load(path)
+                    : NativeLibrary.loadDefault();
+        } catch (Throwable t) {
+            IoLog.warn("native-load", "Native library not available; using Java implementations.", t);
+            return null;
+        }
+    }
+
     private static NativeLibrary library() {
         if (!isEnabled() || !isFfmSupported()) return null;
         if (library != null || attempted) return library;
         synchronized (LOCK) {
             if (library != null || attempted) return library;
             attempted = true;
-            String path = System.getProperty(PROP_PATH);
-            if (path == null || path.isBlank()) {
-                String env = System.getenv(ENV_PATH);
-                if (env != null && !env.isBlank()) path = env;
-            }
-            try {
-                library = (path != null && !path.isBlank())
-                        ? NativeLibrary.load(path)
-                        : NativeLibrary.loadDefault();
-            } catch (Throwable t) {
-                IoLog.warn("native-load", "Native library not available; using Java implementations.", t);
-                library = null;
-            }
+            library = loadConfiguredLibrary();
         }
         return library;
     }
@@ -5290,7 +5345,22 @@ public final class NativeAccess {
             } catch (Throwable ignored) {}
         }
         
-        // Java fallback: estimate from JVM max memory (typically ~25% of system RAM)
+        long cached = fallbackMemoryMb;
+        if (cached > 0) return cached;
+
+        if (isMacOS()) {
+            String bytesText = readMacSysctl("hw.memsize");
+            try {
+                long bytes = Long.parseLong(bytesText);
+                long memoryMb = bytes / (1024 * 1024);
+                if (memoryMb > 0) {
+                    fallbackMemoryMb = memoryMb;
+                    return memoryMb;
+                }
+            } catch (RuntimeException ignored) {}
+        }
+
+        // Portable last resort: estimate from JVM max memory (typically ~25% of system RAM)
         return Runtime.getRuntime().maxMemory() / (1024 * 1024) * 4;
     }
     
@@ -5306,12 +5376,45 @@ public final class NativeAccess {
             } catch (Throwable ignored) {}
         }
         
-        // Java fallback
+        String cached = fallbackCpuBrand;
+        if (cached != null) return cached;
+
+        if (isMacOS()) {
+            String brand = readMacSysctl("machdep.cpu.brand_string");
+            if (brand != null && !brand.isBlank()) {
+                fallbackCpuBrand = brand;
+                return brand;
+            }
+        }
+
+        // Portable Java fallback
         String arch = System.getProperty("os.arch", "");
         if (arch.contains("aarch64") || arch.contains("arm64")) {
-            return "Apple Silicon";
+            fallbackCpuBrand = "Apple Silicon";
+            return fallbackCpuBrand;
         }
-        return "Intel (unknown model)";
+        fallbackCpuBrand = "Intel (unknown model)";
+        return fallbackCpuBrand;
+    }
+
+    private static String readMacSysctl(String key) {
+        if (key == null || key.isBlank()) return null;
+        Process process = null;
+        try {
+            process = new ProcessBuilder("/usr/sbin/sysctl", "-n", key)
+                .redirectErrorStream(true)
+                .start();
+            if (!process.waitFor(250, TimeUnit.MILLISECONDS)) {
+                process.destroyForcibly();
+                return null;
+            }
+            if (process.exitValue() != 0) return null;
+            String value = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+            return value.isEmpty() ? null : value;
+        } catch (Throwable ignored) {
+            if (process != null) process.destroyForcibly();
+            return null;
+        }
     }
     
     /**

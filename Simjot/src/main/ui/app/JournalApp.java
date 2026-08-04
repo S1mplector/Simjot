@@ -1764,6 +1764,9 @@ public class JournalApp extends JFrame {
     public static void main(String[] args) {
         launchArgs = (args == null) ? new String[0] : args.clone();
         startInTrayOnLaunch = hasArg(args, START_IN_TRAY_ARG);
+        // Binding hundreds of native entry points is CPU-heavy on Intel Macs.
+        // Keep startup on fast fallbacks and warm native acceleration after first paint.
+        try { main.infrastructure.ffi.NativeAccess.deferWarmUp(); } catch (Throwable ignored) {}
         // Select the Java2D pipeline before DPI detection initializes AWT.
         try { AppPerf.initialize(); } catch (Throwable ignored) {}
         // DPI scaling must be configured before AWT/Swing creates its first component.
@@ -2035,6 +2038,7 @@ public class JournalApp extends JFrame {
                     System.out.println("[Startup] Main window ready in " + totalMs
                         + " ms (UI construction " + uiMs + " ms, eager prewarm "
                         + (BLOCKING_STARTUP_PREWARM ? "enabled" : "disabled") + ")");
+                    try { main.infrastructure.ffi.NativeAccess.warmUpAsync(); } catch (Throwable ignored) {}
                 }
             }.execute();
         });

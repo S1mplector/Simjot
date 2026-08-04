@@ -12,6 +12,7 @@ import java.io.File;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import main.infrastructure.ffi.NativeAccess;
@@ -66,6 +67,10 @@ public final class IcloudSyncService {
         if (manager.initialize(root)) {
             syncManagerInitialized = true;
             IoLog.info("icloud-sync", "Advanced cloud sync manager initialized");
+            // Early startup intentionally uses Java fallbacks. Once native
+            // acceleration is ready, restore scoped access and prefetch data.
+            try { AppDirectories.restoreMacScopedAccess(root); } catch (Throwable ignored) {}
+            try { warmupRoot(root); } catch (Throwable ignored) {}
             
             // Add listener for conflict notifications
             manager.addListener(new CloudSyncManager.SyncListener() {
@@ -98,7 +103,17 @@ public final class IcloudSyncService {
 
         SYNC_INIT_EXEC.execute(() -> {
             try {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (!NativeAccess.isNativeReady() && System.nanoTime() < deadline) {
+                    Thread.sleep(25);
+                }
+                if (!NativeAccess.isNativeReady()) {
+                    IoLog.warn("icloud-sync", "Native sync initialization timed out; will retry later", null);
+                    return;
+                }
                 initializeSyncManager(root);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
             } catch (Throwable t) {
                 IoLog.warn("icloud-sync", "Background sync initialization failed: " + t.getMessage(), t);
             } finally {
