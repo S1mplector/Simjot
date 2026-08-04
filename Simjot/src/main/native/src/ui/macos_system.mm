@@ -11,7 +11,6 @@
 #ifdef __APPLE__
 #import <Cocoa/Cocoa.h>
 #import <CoreGraphics/CoreGraphics.h>
-#import <CoreVideo/CoreVideo.h>
 #import <objc/message.h>
 #import <IOKit/ps/IOPowerSources.h>
 #import <IOKit/ps/IOPSKeys.h>
@@ -70,6 +69,28 @@ static int simjot_is_icloud_path_fallback(NSString* path) {
     return simjot_path_is_under(path, base);
 }
 
+static BOOL simjot_icloud_item_is_downloaded(NSURL* url) {
+    if (!url) return NO;
+    NSString* status = nil;
+    if (![url getResourceValue:&status
+                        forKey:NSURLUbiquitousItemDownloadingStatusKey
+                          error:nil]) {
+        return NO;
+    }
+    return [status isEqualToString:NSURLUbiquitousItemDownloadingStatusCurrent] ||
+           [status isEqualToString:NSURLUbiquitousItemDownloadingStatusDownloaded];
+}
+
+static mach_port_t simjot_io_main_port(void) {
+    if (@available(macOS 12.0, *)) {
+        return kIOMainPortDefault;
+    }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    return kIOMasterPortDefault;
+#pragma clang diagnostic pop
+}
+
 static int simjot_append_utf8_line(char* out, int32_t out_len, int32_t* offset, NSString* line) {
     if (!out || !offset || !line || out_len <= 0) return 0;
     NSData* data = [line dataUsingEncoding:NSUTF8StringEncoding];
@@ -108,17 +129,6 @@ extern "C" float simjot_macos_get_primary_refresh_rate(void) {
             double fps = CGDisplayModeGetRefreshRate(mode);
             CGDisplayModeRelease(mode);
             if (fps > rate) rate = fps;
-        }
-    }
-
-    if (rate <= 1.0) {
-        CVDisplayLinkRef link = NULL;
-        if (CVDisplayLinkCreateWithCGDisplay(CGMainDisplayID(), &link) == kCVReturnSuccess && link) {
-            CVTime period = CVDisplayLinkGetNominalOutputVideoRefreshPeriod(link);
-            if (period.timeValue > 0 && period.timeScale > 0) {
-                rate = (double)period.timeScale / (double)period.timeValue;
-            }
-            CVDisplayLinkRelease(link);
         }
     }
 
@@ -341,10 +351,7 @@ extern "C" int32_t simjot_macos_icloud_item_status(const char* path) {
         }
 
         if (flags & SIMJOT_ICLOUD_UBIQUITOUS) {
-            NSNumber* downloaded = nil;
-            if ([url getResourceValue:&downloaded forKey:NSURLUbiquitousItemIsDownloadedKey error:nil]) {
-                if (downloaded && [downloaded boolValue]) flags |= SIMJOT_ICLOUD_DOWNLOADED;
-            }
+            if (simjot_icloud_item_is_downloaded(url)) flags |= SIMJOT_ICLOUD_DOWNLOADED;
             NSNumber* downloading = nil;
             if ([url getResourceValue:&downloading forKey:NSURLUbiquitousItemIsDownloadingKey error:nil]) {
                 if (downloading && [downloading boolValue]) flags |= SIMJOT_ICLOUD_DOWNLOADING;
@@ -356,13 +363,6 @@ extern "C" int32_t simjot_macos_icloud_item_status(const char* path) {
             NSNumber* conflicts = nil;
             if ([url getResourceValue:&conflicts forKey:NSURLUbiquitousItemHasUnresolvedConflictsKey error:nil]) {
                 if (conflicts && [conflicts boolValue]) flags |= SIMJOT_ICLOUD_CONFLICT;
-            }
-            NSString* status = nil;
-            if ([url getResourceValue:&status forKey:NSURLUbiquitousItemDownloadingStatusKey error:nil]) {
-                if ([status isEqualToString:NSURLUbiquitousItemDownloadingStatusCurrent] ||
-                    [status isEqualToString:NSURLUbiquitousItemDownloadingStatusDownloaded]) {
-                    flags |= SIMJOT_ICLOUD_DOWNLOADED;
-                }
             }
         }
 
@@ -392,10 +392,7 @@ extern "C" int32_t simjot_macos_icloud_start_download(const char* path) {
             return 0;
         }
 
-        NSNumber* downloaded = nil;
-        if ([url getResourceValue:&downloaded forKey:NSURLUbiquitousItemIsDownloadedKey error:nil]) {
-            if (downloaded && [downloaded boolValue]) return 1;
-        }
+        if (simjot_icloud_item_is_downloaded(url)) return 1;
 
         SEL sel = NSSelectorFromString(@"startDownloadingUbiquitousItemAtURL:error:");
         if ([fm respondsToSelector:sel]) {
@@ -424,7 +421,7 @@ extern "C" int32_t simjot_macos_icloud_prefetch_dir(const char* path, int32_t ma
 
         NSArray* keys = @[
             NSURLIsUbiquitousItemKey,
-            NSURLUbiquitousItemIsDownloadedKey,
+            NSURLUbiquitousItemDownloadingStatusKey,
             NSURLUbiquitousItemIsDownloadingKey,
             NSURLIsDirectoryKey
         ];
@@ -459,12 +456,7 @@ extern "C" int32_t simjot_macos_icloud_prefetch_dir(const char* path, int32_t ma
             }
             if (!isUbiq || ![isUbiq boolValue]) continue;
 
-            NSNumber* downloaded = nil;
-            if ([url getResourceValue:&downloaded forKey:NSURLUbiquitousItemIsDownloadedKey error:nil]) {
-                if (downloaded && [downloaded boolValue]) {
-                    continue;
-                }
-            }
+            if (simjot_icloud_item_is_downloaded(url)) continue;
 
             NSNumber* downloading = nil;
             if ([url getResourceValue:&downloading forKey:NSURLUbiquitousItemIsDownloadingKey error:nil]) {
@@ -519,8 +511,9 @@ extern "C" int32_t simjot_macos_icloud_prefetch_query(const char* path, int32_t 
         if (!query) return -1;
 
         [query setSearchScopes:@[rootUrl]];
-        NSPredicate* predicate = [NSPredicate predicateWithFormat:@"%K == FALSE",
-                                  NSMetadataUbiquitousItemIsDownloadedKey];
+        NSPredicate* predicate = [NSPredicate predicateWithFormat:@"%K == %@",
+                                  NSMetadataUbiquitousItemDownloadingStatusKey,
+                                  NSURLUbiquitousItemDownloadingStatusNotDownloaded];
         [query setPredicate:predicate];
 
         __block BOOL done = NO;
@@ -572,10 +565,7 @@ extern "C" int32_t simjot_macos_icloud_prefetch_query(const char* path, int32_t 
                 }
             }
 
-            NSNumber* downloaded = nil;
-            if ([url getResourceValue:&downloaded forKey:NSURLUbiquitousItemIsDownloadedKey error:nil]) {
-                if (downloaded && [downloaded boolValue]) continue;
-            }
+            if (simjot_icloud_item_is_downloaded(url)) continue;
 
             NSNumber* downloading = nil;
             if ([url getResourceValue:&downloading forKey:NSURLUbiquitousItemIsDownloadingKey error:nil]) {
@@ -733,10 +723,7 @@ extern "C" int32_t simjot_macos_icloud_ensure_downloaded(const char* path, int32
             return 1;
         }
 
-        NSNumber* downloaded = nil;
-        if ([url getResourceValue:&downloaded forKey:NSURLUbiquitousItemIsDownloadedKey error:nil]) {
-            if (downloaded && [downloaded boolValue]) return 1;
-        }
+        if (simjot_icloud_item_is_downloaded(url)) return 1;
 
         SEL sel = NSSelectorFromString(@"startDownloadingUbiquitousItemAtURL:error:");
         if ([fm respondsToSelector:sel]) {
@@ -747,10 +734,7 @@ extern "C" int32_t simjot_macos_icloud_ensure_downloaded(const char* path, int32
         int32_t timeout = timeout_ms > 0 ? timeout_ms : 2000;
         NSDate* end = [NSDate dateWithTimeIntervalSinceNow:timeout / 1000.0];
         while ([end timeIntervalSinceNow] > 0) {
-            NSNumber* nowDownloaded = nil;
-            if ([url getResourceValue:&nowDownloaded forKey:NSURLUbiquitousItemIsDownloadedKey error:nil]) {
-                if (nowDownloaded && [nowDownloaded boolValue]) return 1;
-            }
+            if (simjot_icloud_item_is_downloaded(url)) return 1;
             [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
                                      beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
         }
@@ -1073,7 +1057,7 @@ extern "C" int32_t simjot_hw_has_discrete_gpu(void) {
             // Intel Mac: check for multiple GPUs via IOKit
             io_iterator_t iterator;
             kern_return_t result = IOServiceGetMatchingServices(
-                kIOMasterPortDefault,
+                simjot_io_main_port(),
                 IOServiceMatching("IOPCIDevice"),
                 &iterator
             );
@@ -1154,7 +1138,7 @@ extern "C" int32_t simjot_hw_get_gpu_memory_mb(void) {
             // Intel Mac: try to get VRAM size via IOKit
             io_iterator_t iterator;
             kern_return_t result = IOServiceGetMatchingServices(
-                kIOMasterPortDefault,
+                simjot_io_main_port(),
                 IOServiceMatching("IOPCIDevice"),
                 &iterator
             );
