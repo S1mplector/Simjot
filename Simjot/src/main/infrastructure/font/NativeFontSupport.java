@@ -37,9 +37,9 @@ public final class NativeFontSupport {
         if (nfInstance != null || attempted) return nfInstance;
         synchronized (LOCK) {
             if (nfInstance != null || attempted) return nfInstance;
-            attempted = true;
             SymbolLookup lookup = NativeAccess.symbolLookup();
             if (lookup == null) return null;
+            attempted = true;
             nfInstance = new NativeFonts(lookup);
         }
         return nfInstance;

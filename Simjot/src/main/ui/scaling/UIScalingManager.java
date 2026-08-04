@@ -100,7 +100,7 @@ public final class UIScalingManager {
      * Should be called after Look & Feel is set.
      */
     public static void applyToSwing(float userScaleOverride) {
-        float effectiveScale = (userScaleOverride > 0 && userScaleOverride != 1.0f) 
+        float effectiveScale = userScaleOverride > 0
             ? userScaleOverride 
             : getDetectedScale();
 
@@ -345,7 +345,7 @@ public final class UIScalingManager {
      */
     private static float detectSystemScale() {
         // Try native detection first (most reliable)
-        if (useNativeScaling) {
+        if (useNativeScaling && main.infrastructure.ffi.NativeAccess.isNativeReady()) {
             try {
                 float nativeScale = main.infrastructure.ffi.NativeAccess.getPrimaryDisplayScale();
                 if (nativeScale > 0.5f && nativeScale <= 4.0f) {
