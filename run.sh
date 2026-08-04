@@ -241,6 +241,45 @@ find_latest_valid_jar() {
   fi
 }
 
+build_and_publish_jar() {
+  local maven_cmd="$1"
+  local build_parent="${TMPDIR:-/tmp}"
+  local build_dir
+  local built_jar
+  local publish_tmp
+  local destination
+
+  build_parent="${build_parent%/}"
+  build_dir="$(mktemp -d "${build_parent}/simjot-maven-build.XXXXXX")"
+
+  if ! "${maven_cmd}" -f "${POM_FILE}" -DskipTests -Dsimjot.build.dir="${build_dir}" package; then
+    rm -rf -- "${build_dir}"
+    return 1
+  fi
+
+  built_jar="$(find "${build_dir}" -maxdepth 1 -type f -name 'Simjot-*.jar' ! -name 'original-*' -print -quit)"
+  if [[ -z "${built_jar}" ]] || ! is_valid_jar "${built_jar}"; then
+    echo "Maven completed, but the produced Simjot JAR failed integrity validation." >&2
+    rm -rf -- "${build_dir}"
+    return 1
+  fi
+
+  mkdir -p "${PROJECT_DIR}/target"
+  publish_tmp="$(mktemp "${PROJECT_DIR}/target/.Simjot-jar.XXXXXX")"
+  cp "${built_jar}" "${publish_tmp}"
+  if ! is_valid_jar "${publish_tmp}"; then
+    echo "The copied Simjot JAR failed integrity validation." >&2
+    rm -f -- "${publish_tmp}"
+    rm -rf -- "${build_dir}"
+    return 1
+  fi
+
+  destination="${PROJECT_DIR}/target/$(basename "${built_jar}")"
+  mv -f -- "${publish_tmp}" "${destination}"
+  rm -rf -- "${build_dir}"
+  echo -e "${GREEN}✓${NC} Built and verified: ${destination}"
+}
+
 JAR_PATH="$(find_latest_valid_jar)"
 
 SHOULD_BUILD=false
@@ -267,7 +306,7 @@ if [[ "${SHOULD_BUILD}" == true ]]; then
     exit 1
   }
   echo "Building Simjot with JDK ${REQUIRED_VERSION}+..."
-  "${MAVEN_CMD}" -f "${POM_FILE}" -DskipTests package
+  build_and_publish_jar "${MAVEN_CMD}"
   JAR_PATH="$(find_latest_valid_jar)"
 fi
 

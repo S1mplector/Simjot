@@ -51,16 +51,12 @@ import javax.swing.tree.DefaultTreeModel;
 import javax.swing.tree.TreePath;
 import javax.swing.tree.TreeSelectionModel;
 
-import main.ui.app.AppConfig;
 import main.ui.app.AppLifecycle;
-import main.ui.app.JournalApp;
 import main.core.security.EncryptionManager;
 import main.core.service.SettingsStore;
-import main.infrastructure.ffi.NativeAccess;
 import main.infrastructure.backup.BackupManager;
 import main.infrastructure.backup.BackupService;
 import main.infrastructure.io.AppDirectories;
-import main.infrastructure.io.FileIO;
 import main.infrastructure.monitoring.AppPerf;
 import main.ui.components.buttons.RoundedButton;
 import main.ui.components.checkbox.ModernCheckBoxUI;
@@ -68,7 +64,6 @@ import main.ui.components.combobox.ModernComboBoxUI;
 import main.ui.components.icons.ImageIconRenderer;
 import main.ui.components.spinner.ModernSpinnerUI;
 import main.ui.dialog.confirmation.CustomConfirmDialog;
-import main.ui.dialog.message.CustomMessageDialog;
 import main.ui.dialog.file.SimjotFileChooser;
 import main.ui.dialog.security.EncryptionUnlockDialog;
 
@@ -210,58 +205,6 @@ class StorageSettingsPage extends JPanel implements SettingsPage {
         content.add(Box.createVerticalStrut(8));
         content.add(actions);
 
-        if (AppLifecycle.isMacOS()) {
-            JPanel icloudCard = createSectionPanel("iCloud Sync", "Sync your Simjot folder across Macs");
-
-            JPanel icloudBody = new JPanel();
-            icloudBody.setOpaque(false);
-            icloudBody.setLayout(new BoxLayout(icloudBody, BoxLayout.Y_AXIS));
-
-            File icloudRoot = AppDirectories.suggestedIcloudRoot();
-            boolean icloudAvailable = icloudRoot != null;
-            boolean rootInIcloud = AppDirectories.isIcloudRoot(AppDirectories.getRoot());
-
-            JLabel status = new JLabel();
-            status.setFont(status.getFont().deriveFont(Font.PLAIN, 12f));
-            status.setForeground(new Color(0,0,0,160));
-
-            if (!icloudAvailable) {
-                status.setText("iCloud Drive not detected. Sign in to iCloud to enable sync.");
-            } else if (rootInIcloud) {
-                status.setText("Your Simjot data is already stored in iCloud Drive.");
-            } else {
-                status.setText("Move your Simjot folder to iCloud Drive for automatic sync.");
-            }
-            icloudBody.add(status);
-
-            if (icloudAvailable) {
-                JLabel icloudPath = new JLabel(icloudRoot.getAbsolutePath());
-                icloudPath.setFont(new Font("Monospaced", Font.PLAIN, 11));
-                icloudPath.setForeground(new Color(0,0,0,120));
-                icloudPath.setBorder(BorderFactory.createEmptyBorder(4, 0, 0, 0));
-                icloudBody.add(icloudPath);
-            }
-
-            // Sync status section (uses CloudSyncManager)
-            if (rootInIcloud) {
-                icloudBody.add(Box.createVerticalStrut(12));
-                JPanel syncStatusPanel = createSyncStatusPanel();
-                icloudBody.add(syncStatusPanel);
-            }
-
-            if (icloudAvailable && !rootInIcloud) {
-                icloudBody.add(Box.createVerticalStrut(8));
-                RoundedButton moveBtn = new RoundedButton("Move to iCloud");
-                moveBtn.putClientProperty("iconId", "open_folder");
-                moveBtn.addActionListener(e -> startIcloudMigration(icloudRoot, moveBtn));
-                icloudBody.add(moveBtn);
-            }
-
-            icloudCard.add(icloudBody, BorderLayout.CENTER);
-            content.add(Box.createVerticalStrut(12));
-            content.add(icloudCard);
-        }
-
         // Backup settings (moved from General) — placed at bottom
         content.add(Box.createVerticalStrut(12));
 
@@ -394,7 +337,14 @@ class StorageSettingsPage extends JPanel implements SettingsPage {
             if (spinnerAngle > Math.PI * 2) spinnerAngle -= Math.PI * 2;
             if (dirTree != null) dirTree.repaint();
         });
-        spinnerTimer.start();
+        addHierarchyListener(e -> {
+            if ((e.getChangeFlags() & java.awt.event.HierarchyEvent.SHOWING_CHANGED) == 0) return;
+            if (isShowing()) {
+                spinnerTimer.start();
+            } else {
+                spinnerTimer.stop();
+            }
+        });
 
         JPanel pageRoot = new JPanel(new BorderLayout());
         pageRoot.setOpaque(true);
@@ -578,117 +528,6 @@ class StorageSettingsPage extends JPanel implements SettingsPage {
             java.awt.datatransfer.StringSelection ss = new java.awt.datatransfer.StringSelection(n.file.getAbsolutePath());
             java.awt.Toolkit.getDefaultToolkit().getSystemClipboard().setContents(ss, null);
         } catch (Exception ignored) {}
-    }
-
-    private void startIcloudMigration(File icloudRoot, RoundedButton button) {
-        if (icloudRoot == null) {
-            CustomMessageDialog.display(this, "iCloud Sync", "iCloud Drive is not available on this Mac.", true);
-            return;
-        }
-
-        File currentRoot = AppDirectories.getRoot();
-        if (AppDirectories.isIcloudRoot(currentRoot)) {
-            CustomMessageDialog.display(this, "iCloud Sync", "Simjot is already using iCloud Drive.", false);
-            return;
-        }
-
-        if (AppDirectories.looksLikeSimjotRoot(icloudRoot)) {
-            boolean switchNow = CustomConfirmDialog.confirm(
-                this,
-                "iCloud Sync",
-                "An iCloud Simjot folder already exists. Switch to it on next restart?"
-            );
-            if (switchNow) {
-                if (AppConfig.saveRootFolder(icloudRoot)) {
-                    promptRestart("iCloud folder selected. Restart to use it now?");
-                } else {
-                    CustomMessageDialog.display(this, "iCloud Sync", "Failed to update the data location.", true);
-                }
-            }
-            return;
-        }
-
-        boolean ok = CustomConfirmDialog.confirm(
-            this,
-            "Move to iCloud",
-            "This will copy your current Simjot data to iCloud Drive and keep the local folder as a backup. Continue?"
-        );
-        if (!ok) return;
-
-        String originalText = button.getText();
-        button.setEnabled(false);
-        button.setText("Migrating...");
-
-        final java.util.concurrent.atomic.AtomicReference<Throwable> err = new java.util.concurrent.atomic.AtomicReference<>();
-        SwingWorker<Boolean, Void> worker = new SwingWorker<>() {
-            @Override
-            protected Boolean doInBackground() {
-                try {
-                    java.nio.file.Path src = currentRoot.toPath().toAbsolutePath().normalize();
-                    java.nio.file.Path dst = icloudRoot.toPath().toAbsolutePath().normalize();
-                    if (src.equals(dst)) return true;
-                    if (dst.startsWith(src)) {
-                        throw new IllegalStateException("iCloud path cannot be inside the current root.");
-                    }
-                    java.nio.file.Files.createDirectories(dst);
-                    if (!NativeAccess.verifyWritable(dst.toString())) {
-                        throw new java.io.IOException("iCloud folder is not writable.");
-                    }
-                    long bytesNeeded = folderSize(currentRoot);
-                    if (bytesNeeded > 0) {
-                        FileIO.ensureSpace(dst, bytesNeeded, "iCloud migration");
-                    }
-                    FileIO.copyDirectory(src, dst, true);
-                    try { main.infrastructure.ffi.NativeAccess.setupInit(icloudRoot.getAbsolutePath()); } catch (Throwable ignored) {}
-                    if (!main.infrastructure.ffi.NativeAccess.isSetupComplete(icloudRoot.getAbsolutePath())) {
-                        throw new java.io.IOException("iCloud folder verification failed.");
-                    }
-                    return true;
-                } catch (Throwable t) {
-                    err.set(t);
-                    return false;
-                }
-            }
-
-            @Override
-            protected void done() {
-                button.setText(originalText);
-                button.setEnabled(true);
-                boolean success = false;
-                try {
-                    success = get();
-                } catch (Throwable t) {
-                    err.set(t);
-                }
-                if (!success) {
-                    String msg = "Migration failed.";
-                    Throwable t = err.get();
-                    if (t != null && t.getMessage() != null && !t.getMessage().isBlank()) {
-                        msg += " " + t.getMessage();
-                    }
-                    CustomMessageDialog.display(StorageSettingsPage.this, "iCloud Sync", msg, true);
-                    return;
-                }
-                if (!AppConfig.saveRootFolder(icloudRoot)) {
-                    CustomMessageDialog.display(StorageSettingsPage.this, "iCloud Sync", "Copy complete, but config update failed.", true);
-                    return;
-                }
-                promptRestart("iCloud copy complete. Restart to use the new location?");
-            }
-        };
-        worker.execute();
-    }
-
-    private void promptRestart(String message) {
-        boolean restart = CustomConfirmDialog.confirm(this, "Restart Required", message);
-        if (!restart) return;
-        java.awt.Window win = SwingUtilities.getWindowAncestor(this);
-        if (win instanceof JournalApp app) {
-            app.restartAfterSettingsChange();
-        } else {
-            AppLifecycle.relaunch();
-            System.exit(0);
-        }
     }
 
     private void doRestore() {
@@ -1200,130 +1039,6 @@ class StorageSettingsPage extends JPanel implements SettingsPage {
 
             g2.dispose();
         }
-    }
-
-    // ---- Cloud Sync Status Panel ----
-    private JPanel createSyncStatusPanel() {
-        JPanel panel = new JPanel();
-        panel.setOpaque(false);
-        panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
-        panel.setBorder(BorderFactory.createCompoundBorder(
-            BorderFactory.createMatteBorder(1, 0, 0, 0, new Color(0, 0, 0, 30)),
-            BorderFactory.createEmptyBorder(8, 0, 0, 0)
-        ));
-
-        JLabel syncTitle = new JLabel("Sync Status");
-        syncTitle.setFont(syncTitle.getFont().deriveFont(Font.BOLD, 11f));
-        syncTitle.setForeground(new Color(0, 0, 0, 180));
-        panel.add(syncTitle);
-        panel.add(Box.createVerticalStrut(6));
-
-        // Status labels
-        JLabel stateLabel = new JLabel("State: Idle");
-        stateLabel.setFont(stateLabel.getFont().deriveFont(Font.PLAIN, 11f));
-        stateLabel.setForeground(new Color(0, 0, 0, 140));
-        panel.add(stateLabel);
-
-        JLabel networkLabel = new JLabel("Network: Unknown");
-        networkLabel.setFont(networkLabel.getFont().deriveFont(Font.PLAIN, 11f));
-        networkLabel.setForeground(new Color(0, 0, 0, 140));
-        panel.add(networkLabel);
-
-        JLabel conflictLabel = new JLabel("Conflicts: 0");
-        conflictLabel.setFont(conflictLabel.getFont().deriveFont(Font.PLAIN, 11f));
-        conflictLabel.setForeground(new Color(0, 0, 0, 140));
-        panel.add(conflictLabel);
-
-        JLabel metricsLabel = new JLabel("Success rate: --");
-        metricsLabel.setFont(metricsLabel.getFont().deriveFont(Font.PLAIN, 11f));
-        metricsLabel.setForeground(new Color(0, 0, 0, 140));
-        panel.add(metricsLabel);
-
-        // Buttons
-        panel.add(Box.createVerticalStrut(8));
-        JPanel buttons = new JPanel();
-        buttons.setOpaque(false);
-        buttons.setLayout(new BoxLayout(buttons, BoxLayout.X_AXIS));
-
-        RoundedButton syncNowBtn = new RoundedButton("Sync Now");
-        syncNowBtn.addActionListener(e -> {
-            main.infrastructure.io.IcloudSyncService.triggerSync();
-            main.ui.components.toast.ToastOverlay.info("Sync triggered");
-        });
-        buttons.add(syncNowBtn);
-
-        buttons.add(Box.createHorizontalStrut(8));
-
-        RoundedButton resolveBtn = new RoundedButton("Resolve Conflicts");
-        resolveBtn.addActionListener(e -> {
-            int resolved = main.infrastructure.io.IcloudSyncService.resolveAllConflictsKeepLocal();
-            if (resolved > 0) {
-                main.ui.components.toast.ToastOverlay.success("Resolved " + resolved + " conflicts");
-            } else {
-                main.ui.components.toast.ToastOverlay.info("No conflicts to resolve");
-            }
-        });
-        buttons.add(resolveBtn);
-        panel.add(buttons);
-
-        // Timer to update status periodically
-        Timer updateTimer = new Timer(2000, e -> {
-            main.infrastructure.io.CloudSyncManager mgr = main.infrastructure.io.CloudSyncManager.getInstance();
-            if (!mgr.isInitialized()) {
-                stateLabel.setText("State: Not initialized");
-                return;
-            }
-
-            int state = mgr.getState();
-            String stateStr = switch (state) {
-                case main.infrastructure.io.CloudSyncManager.STATE_IDLE -> "Idle";
-                case main.infrastructure.io.CloudSyncManager.STATE_SCANNING -> "Scanning...";
-                case main.infrastructure.io.CloudSyncManager.STATE_SYNCING -> "Syncing...";
-                case main.infrastructure.io.CloudSyncManager.STATE_RESOLVING -> "Resolving...";
-                case main.infrastructure.io.CloudSyncManager.STATE_ERROR -> "Error";
-                default -> "Unknown";
-            };
-            stateLabel.setText("State: " + stateStr);
-
-            int net = mgr.getNetworkState();
-            String netStr = switch (net) {
-                case main.infrastructure.io.CloudSyncManager.NETWORK_DISCONNECTED -> "Disconnected";
-                case main.infrastructure.io.CloudSyncManager.NETWORK_WIFI -> "WiFi";
-                case main.infrastructure.io.CloudSyncManager.NETWORK_CELLULAR -> "Cellular";
-                case main.infrastructure.io.CloudSyncManager.NETWORK_WIRED -> "Wired";
-                default -> "Unknown";
-            };
-            networkLabel.setText("Network: " + netStr);
-
-            int conflicts = mgr.getConflictCount();
-            conflictLabel.setText("Conflicts: " + conflicts);
-            conflictLabel.setForeground(conflicts > 0 ? new Color(200, 100, 0) : new Color(0, 0, 0, 140));
-
-            float successRate = mgr.getSuccessRate();
-            long totalBytes = mgr.getTotalBytesSynced();
-            String bytesStr = formatBytes(totalBytes);
-            metricsLabel.setText(String.format("Success: %.1f%% | Synced: %s", successRate, bytesStr));
-        });
-        updateTimer.setInitialDelay(100);
-        updateTimer.start();
-
-        // Stop timer when panel is removed
-        panel.addHierarchyListener(e -> {
-            if ((e.getChangeFlags() & java.awt.event.HierarchyEvent.DISPLAYABILITY_CHANGED) != 0) {
-                if (!panel.isDisplayable()) {
-                    updateTimer.stop();
-                }
-            }
-        });
-
-        return panel;
-    }
-
-    private static String formatBytes(long bytes) {
-        if (bytes < 1024) return bytes + " B";
-        if (bytes < 1024 * 1024) return String.format("%.1f KB", bytes / 1024.0);
-        if (bytes < 1024 * 1024 * 1024) return String.format("%.1f MB", bytes / (1024.0 * 1024));
-        return String.format("%.2f GB", bytes / (1024.0 * 1024 * 1024));
     }
 
     // ---- Vector icon drawing ----

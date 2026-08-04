@@ -9,13 +9,13 @@
 package main.ui.features.settings;
 
 import java.awt.Color;
+import java.awt.BorderLayout;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
-import java.awt.GridBagConstraints;
-import java.awt.GridBagLayout;
-import java.awt.Insets;
 
 import javax.swing.BorderFactory;
+import javax.swing.Box;
+import javax.swing.BoxLayout;
 import javax.swing.JCheckBox;
 import javax.swing.JComponent;
 import javax.swing.JFormattedTextField;
@@ -33,7 +33,7 @@ import main.ui.components.spinner.ModernSpinnerUI;
 import main.ui.dialog.confirmation.CustomConfirmDialog;
 
 public class SecuritySettingsPage implements SettingsPage {
-    private final JPanel root = new JPanel(new GridBagLayout());
+    private final JPanel root = new JPanel(new BorderLayout());
 
     private final JCheckBox enableLock = new JCheckBox("Enable App Lock");
     private final JCheckBox requireOnStart = new JCheckBox("Require password on startup");
@@ -46,21 +46,29 @@ public class SecuritySettingsPage implements SettingsPage {
         root.setOpaque(true);
         root.setBackground(Color.WHITE);
 
-        GridBagConstraints gc = new GridBagConstraints();
-        gc.insets = new Insets(6, 6, 6, 6);
-        gc.fill = GridBagConstraints.HORIZONTAL;
-        gc.gridx = 0; gc.gridy = 0; gc.gridwidth = 2;
-        root.add(SettingsUi.header("Security & Lock", "Protect your notes and auto-lock when idle"), gc);
-        gc.gridwidth = 1;
+        JPanel content = new JPanel();
+        content.setOpaque(true);
+        content.setBackground(Color.WHITE);
+        content.setLayout(new BoxLayout(content, BoxLayout.Y_AXIS));
+        content.setBorder(BorderFactory.createEmptyBorder(24, 24, 28, 24));
+        content.add(SettingsUi.header("Security", "Control access to Simjot and protect private writing"));
+        content.add(Box.createVerticalStrut(8));
+
+        JPanel lockCard = SettingsUi.section("App Lock", "Require a password when Simjot starts or has been idle");
+        JPanel lockBody = new JPanel();
+        lockBody.setOpaque(false);
+        lockBody.setLayout(new BoxLayout(lockBody, BoxLayout.Y_AXIS));
 
         // Checkboxes with Aero UI
         enableLock.setUI(new ModernCheckBoxUI());
         enableLock.setBackground(new Color(0,0,0,0));
-        gc.gridx = 0; gc.gridy = 1; gc.gridwidth = 2; root.add(enableLock, gc);
+        lockBody.add(enableLock);
+        lockBody.add(Box.createVerticalStrut(5));
 
         requireOnStart.setUI(new ModernCheckBoxUI());
         requireOnStart.setBackground(new Color(0,0,0,0));
-        gc.gridy = 2; root.add(requireOnStart, gc);
+        lockBody.add(requireOnStart);
+        lockBody.add(Box.createVerticalStrut(8));
 
         // Spinner with Aero UI
         timeoutMinutes.setUI(new ModernSpinnerUI());
@@ -73,40 +81,57 @@ public class SecuritySettingsPage implements SettingsPage {
             tf.setBorder(BorderFactory.createEmptyBorder(5, 5, 5, 5));
             tf.setForeground(Color.DARK_GRAY);
         } catch (Throwable ignored) {}
-        gc.gridwidth = 1;
-        gc.gridx = 0; gc.gridy = 3; root.add(SettingsUi.label("Auto-lock after (minutes):"), gc);
-        gc.gridx = 1; root.add(timeoutMinutes, gc);
+
+        JPanel timeoutRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        timeoutRow.setOpaque(false);
+        timeoutRow.add(SettingsUi.label("Auto-lock after"));
+        timeoutRow.add(timeoutMinutes);
+        timeoutRow.add(SettingsUi.label("minutes of inactivity"));
+        lockBody.add(timeoutRow);
 
         // Buttons row
-        gc.gridx = 0; gc.gridy = 4; gc.gridwidth = 2;
         JPanel buttons = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         buttons.setOpaque(false);
         IconMenuButton setPw = new IconMenuButton("Set", "set_password");
         setPw.setToolTipText("Set / Change Password…");
         setPw.addActionListener(e -> openSetPasswordDialog());
         buttons.add(setPw);
-        root.add(buttons, gc);
+        lockBody.add(Box.createVerticalStrut(10));
+        lockBody.add(buttons);
+        lockCard.add(lockBody, BorderLayout.CENTER);
+        content.add(lockCard);
+        content.add(Box.createVerticalStrut(14));
 
         // Encryption section
-        gc.gridx = 0; gc.gridy = 5; gc.gridwidth = 2;
-        root.add(SettingsUi.header("Encryption", "Protect entries, poems, and backups with a separate password"), gc);
-        gc.gridwidth = 1;
+        JPanel encryptionCard = SettingsUi.section("Encryption", "Protect entries, poems, and backups with a separate password");
+        JPanel encryptionBody = new JPanel();
+        encryptionBody.setOpaque(false);
+        encryptionBody.setLayout(new BoxLayout(encryptionBody, BoxLayout.Y_AXIS));
 
         enableEncryption.setUI(new ModernCheckBoxUI());
         enableEncryption.setBackground(new Color(0,0,0,0));
-        gc.gridx = 0; gc.gridy = 6; gc.gridwidth = 2; root.add(enableEncryption, gc);
+        encryptionBody.add(enableEncryption);
+        encryptionBody.add(Box.createVerticalStrut(5));
 
         encryptionStatus.setForeground(new Color(0,0,0,120));
         encryptionStatus.setFont(encryptionStatus.getFont().deriveFont(11f));
-        gc.gridy = 7; root.add(encryptionStatus, gc);
+        encryptionBody.add(encryptionStatus);
 
-        gc.gridy = 8; gc.gridwidth = 2;
         JPanel encButtons = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         encButtons.setOpaque(false);
         setEncryptionPw.setToolTipText("Set / Change Encryption Password…");
         setEncryptionPw.addActionListener(e -> openSetEncryptionPasswordDialog());
         encButtons.add(setEncryptionPw);
-        root.add(encButtons, gc);
+        encryptionBody.add(Box.createVerticalStrut(10));
+        encryptionBody.add(encButtons);
+        encryptionCard.add(encryptionBody, BorderLayout.CENTER);
+        content.add(encryptionCard);
+
+        JPanel pageRoot = new JPanel(new BorderLayout());
+        pageRoot.setOpaque(true);
+        pageRoot.setBackground(Color.WHITE);
+        pageRoot.add(content, BorderLayout.NORTH);
+        root.add(pageRoot, BorderLayout.CENTER);
 
         enableEncryption.addActionListener(e -> onToggleEncryption());
 
