@@ -24,6 +24,7 @@
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <simjot.build.dir>${project.basedir}/target</simjot.build.dir>
         <maven.compiler.release>24</maven.compiler.release>
     </properties>
 
@@ -60,6 +61,9 @@
     </dependencies>
 
     <build>
+        <!-- run.sh overrides this to build outside cloud-synced folders, then
+             atomically publishes the verified JAR into target/. -->
+        <directory>${simjot.build.dir}</directory>
         <sourceDirectory>src/main</sourceDirectory>
         <testSourceDirectory>src/test</testSourceDirectory>
         <resources>
@@ -124,6 +128,7 @@
                             <goal>shade</goal>
                         </goals>
                         <configuration>
+                            <createDependencyReducedPom>false</createDependencyReducedPom>
                             <transformers>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
                                     <mainClass>main.ui.app.JournalApp</mainClass>
