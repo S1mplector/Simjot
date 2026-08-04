@@ -20,7 +20,6 @@ import javax.swing.BoxLayout;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
-import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.border.EmptyBorder;
 
@@ -37,19 +36,22 @@ public class AboutSettingsPage extends JPanel implements SettingsPage {
         JPanel contentPanel = new JPanel();
         contentPanel.setLayout(new BoxLayout(contentPanel, BoxLayout.Y_AXIS));
         contentPanel.setOpaque(false);
-        contentPanel.setBorder(new EmptyBorder(40, 40, 40, 40));
+        contentPanel.setBorder(new EmptyBorder(24, 24, 28, 24));
 
         // Title with version
-        JPanel titlePanel = new JPanel(new FlowLayout(FlowLayout.CENTER));
+        JPanel titlePanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         titlePanel.setOpaque(false);
 
-        JLabel titleLabel = new JLabel("About Simjot");
-        titleLabel.setFont(AeroTheme.defaultFont().deriveFont(Font.BOLD, 24f));
+        JLabel titleLabel = new JLabel("About");
+        titleLabel.setFont(AeroTheme.defaultFont().deriveFont(Font.BOLD, 23f));
         titleLabel.setForeground(AeroTheme.TEXT_PRIMARY);
 
         JLabel versionLabel = new JLabel(AppInfo.versionString());
-        versionLabel.setFont(AeroTheme.defaultFont().deriveFont(Font.PLAIN, 18f));
+        versionLabel.setFont(AeroTheme.defaultFont().deriveFont(Font.BOLD, 12f));
         versionLabel.setForeground(new Color(100, 100, 100));
+        versionLabel.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(new Color(220, 225, 232)),
+                BorderFactory.createEmptyBorder(3, 8, 3, 8)));
 
         titlePanel.add(titleLabel);
         titlePanel.add(Box.createHorizontalStrut(10));
@@ -57,7 +59,7 @@ public class AboutSettingsPage extends JPanel implements SettingsPage {
 
         contentPanel.add(titlePanel);
 
-        contentPanel.add(Box.createVerticalStrut(30));
+        contentPanel.add(Box.createVerticalStrut(18));
 
         // Version section
         JPanel versionPanel = createSectionPanel("Version Information");
@@ -78,7 +80,7 @@ public class AboutSettingsPage extends JPanel implements SettingsPage {
         whatsNewArea.setWrapStyleWord(true);
         whatsNewArea.setLineWrap(true);
         whatsNewArea.setBorder(new EmptyBorder(10, 10, 10, 10));
-        whatsNewPanel.add(whatsNewArea, BorderLayout.CENTER);
+        sectionBody(whatsNewPanel).add(whatsNewArea);
         contentPanel.add(whatsNewPanel);
 
         contentPanel.add(Box.createVerticalStrut(25));
@@ -93,7 +95,7 @@ public class AboutSettingsPage extends JPanel implements SettingsPage {
         capabilitiesArea.setWrapStyleWord(true);
         capabilitiesArea.setLineWrap(true);
         capabilitiesArea.setBorder(new EmptyBorder(10, 10, 10, 10));
-        capabilitiesPanel.add(capabilitiesArea, BorderLayout.CENTER);
+        sectionBody(capabilitiesPanel).add(capabilitiesArea);
         contentPanel.add(capabilitiesPanel);
 
         contentPanel.add(Box.createVerticalStrut(25));
@@ -129,38 +131,41 @@ public class AboutSettingsPage extends JPanel implements SettingsPage {
         shortcutsArea.setWrapStyleWord(true);
         shortcutsArea.setLineWrap(true);
         shortcutsArea.setBorder(new EmptyBorder(10, 10, 10, 10));
-        shortcutsPanel.add(shortcutsArea, BorderLayout.CENTER);
+        sectionBody(shortcutsPanel).add(shortcutsArea);
         contentPanel.add(shortcutsPanel);
 
         contentPanel.add(Box.createVerticalStrut(25));
 
-        JScrollPane scrollPane = new JScrollPane(contentPanel);
-        scrollPane.setBorder(BorderFactory.createEmptyBorder());
-        scrollPane.setOpaque(false);
-        scrollPane.getViewport().setOpaque(false);
-        scrollPane.setVerticalScrollBarPolicy(JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED);
-        scrollPane.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
-
-        add(scrollPane, BorderLayout.CENTER);
+        add(contentPanel, BorderLayout.NORTH);
     }
 
     private JPanel createSectionPanel(String title) {
-        JPanel panel = new JPanel(new BorderLayout());
-        panel.setOpaque(false);
+        JPanel panel = new JPanel(new BorderLayout(0, 10));
+        panel.setOpaque(true);
+        panel.setBackground(new Color(250, 251, 253));
+        panel.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(new Color(224, 229, 236)),
+                BorderFactory.createEmptyBorder(14, 16, 16, 16)));
+        panel.setAlignmentX(LEFT_ALIGNMENT);
+        panel.setMaximumSize(new Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
 
         JLabel titleLabel = new JLabel(title);
-        titleLabel.setFont(AeroTheme.defaultFont().deriveFont(Font.BOLD, 16f));
+        titleLabel.setFont(AeroTheme.defaultFont().deriveFont(Font.BOLD, 14f));
         titleLabel.setForeground(AeroTheme.TEXT_PRIMARY);
-        titleLabel.setBorder(new EmptyBorder(0, 0, 10, 0));
         panel.add(titleLabel, BorderLayout.NORTH);
 
         JPanel contentPanel = new JPanel();
         contentPanel.setLayout(new BoxLayout(contentPanel, BoxLayout.Y_AXIS));
         contentPanel.setOpaque(false);
-        contentPanel.setBorder(new EmptyBorder(10, 15, 15, 15));
         panel.add(contentPanel, BorderLayout.CENTER);
+        panel.putClientProperty("settings.section.body", contentPanel);
 
         return panel;
+    }
+
+    private JPanel sectionBody(JPanel section) {
+        Object body = section.getClientProperty("settings.section.body");
+        return body instanceof JPanel panel ? panel : section;
     }
 
     private void addInfoRow(JPanel parent, String label, String value) {
@@ -179,7 +184,7 @@ public class AboutSettingsPage extends JPanel implements SettingsPage {
         rowPanel.add(labelComp);
         rowPanel.add(valueComp);
 
-        parent.add(rowPanel);
+        sectionBody(parent).add(rowPanel);
     }
 
     private String getCapabilitiesText() {
