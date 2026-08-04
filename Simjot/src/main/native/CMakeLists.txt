@@ -3,6 +3,8 @@ project(simjot_native C CXX)
 
 option(SIMJOT_NATIVE_BUILD_TESTS "Build native test CLI" ON)
 option(SIMJOT_NATIVE_BUILD_TOOLS "Build standalone native tools" ON)
+option(SIMJOT_NATIVE_ENABLE_IPO "Enable interprocedural optimization in Release builds" ON)
+option(SIMJOT_NATIVE_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -27,6 +29,30 @@ add_library(simjot_native SHARED ${SIMJOT_SOURCES})
 set_target_properties(simjot_native PROPERTIES OUTPUT_NAME "simjot_native")
 target_include_directories(simjot_native PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
+if(SIMJOT_NATIVE_ENABLE_IPO AND NOT SIMJOT_NATIVE_ENABLE_SANITIZERS)
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT SIMJOT_IPO_SUPPORTED OUTPUT SIMJOT_IPO_ERROR)
+    if(SIMJOT_IPO_SUPPORTED)
+        set_property(TARGET simjot_native PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+    else()
+        message(WARNING "Native IPO unavailable: ${SIMJOT_IPO_ERROR}")
+    endif()
+endif()
+
+function(simjot_enable_sanitizers target)
+    if(NOT SIMJOT_NATIVE_ENABLE_SANITIZERS)
+        return()
+    endif()
+    if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+        target_compile_options(${target} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        target_link_options(${target} PRIVATE -fsanitize=address,undefined)
+    else()
+        message(WARNING "Native sanitizers are not supported by this compiler toolchain")
+    endif()
+endfunction()
+
+simjot_enable_sanitizers(simjot_native)
+
 # Platform-specific linking for UI scaling
 if(APPLE)
     find_library(QUICKLOOKTHUMBNAILING_FRAMEWORK QuickLookThumbnailing)
@@ -37,7 +63,6 @@ if(APPLE)
         "-framework CoreText"
         "-framework CoreFoundation"
         "-framework Cocoa"
-        "-framework CoreVideo"
         "-framework Accelerate"
         "-framework IOKit"
         "-framework SystemConfiguration"
@@ -69,6 +94,7 @@ if(SIMJOT_NATIVE_BUILD_TESTS)
     target_link_libraries(simjot_native_cli PRIVATE simjot_native)
     target_include_directories(simjot_native_cli PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
     simjot_set_local_rpath(simjot_native_cli)
+    simjot_enable_sanitizers(simjot_native_cli)
 
     add_executable(simjot_font_cli tests/font_cli.c)
     target_link_libraries(simjot_font_cli PRIVATE simjot_native)
@@ -77,6 +103,7 @@ if(SIMJOT_NATIVE_BUILD_TESTS)
         "${CMAKE_CURRENT_SOURCE_DIR}/src/font"
     )
     simjot_set_local_rpath(simjot_font_cli)
+    simjot_enable_sanitizers(simjot_font_cli)
 
     enable_testing()
     add_test(NAME simjot_native_cli COMMAND simjot_native_cli)
@@ -93,4 +120,5 @@ if(SIMJOT_NATIVE_BUILD_TOOLS)
     endif()
 
     set_target_properties(profiler_cli PROPERTIES OUTPUT_NAME "simjot_profiler")
+    simjot_enable_sanitizers(profiler_cli)
 endif()
