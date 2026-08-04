@@ -167,6 +167,11 @@ public class HeaderPanel extends JPanel {
         };
         addMouseMotionListener(mx);
         addMouseListener(mx);
+        addHierarchyListener(e -> {
+            if ((e.getChangeFlags() & HierarchyEvent.SHOWING_CHANGED) != 0L) {
+                syncContinuousAnimationTimers();
+            }
+        });
 
         ecgTrace.setCapacity(190);
         ecgTrace.setStep(0.0105);
@@ -188,7 +193,6 @@ public class HeaderPanel extends JPanel {
                     textAlpha = 1f;
                     fadeTimer.stop();
                 }
-                invalidateStaticLayer();
                 repaint();
             }
         });
@@ -218,14 +222,40 @@ public class HeaderPanel extends JPanel {
                 }
             });
             pulseTimer.setCoalesce(true);
-            pulseTimer.start();
         }
 
         // Periodic quote rotation with soft fade
         int periodSec = 12;
         try { periodSec = SettingsStore.get().getHeaderQuoteRotationSeconds(); } catch (Throwable ignored) {}
         rotateTimer = new Timer(Math.max(5, periodSec) * 1000, e -> advanceQuote());
-        rotateTimer.start();
+        syncContinuousAnimationTimers();
+    }
+
+    private void syncContinuousAnimationTimers() {
+        boolean shouldRun = isShowing();
+        if (pulseTimer != null) {
+            if (shouldRun) {
+                if (!pulseTimer.isRunning()) pulseTimer.start();
+            } else {
+                pulseTimer.stop();
+                lastPulseNanos = 0L;
+            }
+        }
+        if (rotateTimer != null) {
+            if (shouldRun) {
+                if (!rotateTimer.isRunning()) rotateTimer.start();
+            } else {
+                rotateTimer.stop();
+            }
+        }
+    }
+
+    @Override
+    public void removeNotify() {
+        if (pulseTimer != null) pulseTimer.stop();
+        if (rotateTimer != null) rotateTimer.stop();
+        lastPulseNanos = 0L;
+        super.removeNotify();
     }
 
     private void advancePulse(float dt) {
@@ -345,6 +375,9 @@ public class HeaderPanel extends JPanel {
                     phaseRef[0] = 1;
                     quote = target.text;
                     quoteAuthor = target.author;
+                    // The cached layers are independent of fade opacity. Only
+                    // the actual quote swap requires a new rasterization.
+                    invalidateStaticLayer();
                 }
             } else {
                 textAlpha += 0.10f;
@@ -353,7 +386,6 @@ public class HeaderPanel extends JPanel {
                     quoteFadeTimer.stop();
                 }
             }
-            invalidateStaticLayer();
             repaint();
         });
         quoteFadeTimer.start();
@@ -368,16 +400,16 @@ public class HeaderPanel extends JPanel {
         int width = getWidth();
         int height = getHeight();
         if (!renderingStaticBackgroundLayer && !renderingStaticForegroundLayer
-                && width > 0 && height > 0 && textAlpha >= 0.999f) {
+                && width > 0 && height > 0) {
             double scaleX = Math.max(1.0, Math.abs(g2.getTransform().getScaleX()));
             double scaleY = Math.max(1.0, Math.abs(g2.getTransform().getScaleY()));
             if (!isStaticLayerValid(width, height, scaleX, scaleY)) {
                 rebuildStaticLayer(width, height, scaleX, scaleY);
             }
             if (cachedStaticBackgroundLayer != null && cachedStaticForegroundLayer != null) {
-                g2.drawImage(cachedStaticBackgroundLayer, 0, 0, width, height, null);
+                drawCachedLayer(g2, cachedStaticBackgroundLayer, width, height, textAlpha);
                 paintAnimatedHeart(g2, width, height);
-                g2.drawImage(cachedStaticForegroundLayer, 0, 0, width, height, null);
+                drawCachedLayer(g2, cachedStaticForegroundLayer, width, height, textAlpha);
                 g2.dispose();
                 return;
             }
@@ -679,47 +711,65 @@ public class HeaderPanel extends JPanel {
 
     private void rebuildStaticLayer(
             int width, int height, double scaleX, double scaleY) {
+        float savedTextAlpha = textAlpha;
+        textAlpha = 1f;
         int pixelW = Math.max(1, (int) Math.ceil(width * scaleX));
         int pixelH = Math.max(1, (int) Math.ceil(height * scaleY));
-        BufferedImage background = new BufferedImage(
-            pixelW, pixelH, BufferedImage.TYPE_INT_ARGB_PRE);
-        Graphics2D bg = background.createGraphics();
-        bg.scale(scaleX, scaleY);
-        bg.setClip(0, 0, width, height);
-        renderingStaticBackgroundLayer = true;
         try {
-            paintComponent(bg);
+            BufferedImage background = new BufferedImage(
+                pixelW, pixelH, BufferedImage.TYPE_INT_ARGB_PRE);
+            Graphics2D bg = background.createGraphics();
+            bg.scale(scaleX, scaleY);
+            bg.setClip(0, 0, width, height);
+            renderingStaticBackgroundLayer = true;
+            try {
+                paintComponent(bg);
+            } finally {
+                renderingStaticBackgroundLayer = false;
+                bg.dispose();
+            }
+
+            BufferedImage foreground = new BufferedImage(
+                pixelW, pixelH, BufferedImage.TYPE_INT_ARGB_PRE);
+            Graphics2D fg = foreground.createGraphics();
+            fg.scale(scaleX, scaleY);
+            fg.setClip(0, 0, width, height);
+            renderingStaticForegroundLayer = true;
+            try {
+                paintComponent(fg);
+            } finally {
+                renderingStaticForegroundLayer = false;
+                fg.dispose();
+            }
+
+            if (cachedStaticBackgroundLayer != null) cachedStaticBackgroundLayer.flush();
+            if (cachedStaticForegroundLayer != null) cachedStaticForegroundLayer.flush();
+            cachedStaticBackgroundLayer = background;
+            cachedStaticForegroundLayer = foreground;
+            cachedStaticW = width;
+            cachedStaticH = height;
+            cachedStaticScaleX = scaleX;
+            cachedStaticScaleY = scaleY;
+            cachedStaticQuote = quote;
+            cachedStaticAuthor = quoteAuthor;
+            cachedStaticNextHover = nextHover;
+            cachedStaticFullscreenHover = fullscreenHover;
+            cachedStaticFullscreenAlpha = fullscreenAlpha;
         } finally {
             renderingStaticBackgroundLayer = false;
-            bg.dispose();
-        }
-
-        BufferedImage foreground = new BufferedImage(
-            pixelW, pixelH, BufferedImage.TYPE_INT_ARGB_PRE);
-        Graphics2D fg = foreground.createGraphics();
-        fg.scale(scaleX, scaleY);
-        fg.setClip(0, 0, width, height);
-        renderingStaticForegroundLayer = true;
-        try {
-            paintComponent(fg);
-        } finally {
             renderingStaticForegroundLayer = false;
-            fg.dispose();
+            textAlpha = savedTextAlpha;
         }
+    }
 
-        if (cachedStaticBackgroundLayer != null) cachedStaticBackgroundLayer.flush();
-        if (cachedStaticForegroundLayer != null) cachedStaticForegroundLayer.flush();
-        cachedStaticBackgroundLayer = background;
-        cachedStaticForegroundLayer = foreground;
-        cachedStaticW = width;
-        cachedStaticH = height;
-        cachedStaticScaleX = scaleX;
-        cachedStaticScaleY = scaleY;
-        cachedStaticQuote = quote;
-        cachedStaticAuthor = quoteAuthor;
-        cachedStaticNextHover = nextHover;
-        cachedStaticFullscreenHover = fullscreenHover;
-        cachedStaticFullscreenAlpha = fullscreenAlpha;
+    private static void drawCachedLayer(
+            Graphics2D g2, BufferedImage layer, int width, int height, float alpha) {
+        if (layer == null || alpha <= 0f) return;
+        Graphics2D cached = (Graphics2D) g2.create();
+        cached.setComposite(AlphaComposite.getInstance(
+            AlphaComposite.SRC_OVER, Math.max(0f, Math.min(1f, alpha))));
+        cached.drawImage(layer, 0, 0, width, height, null);
+        cached.dispose();
     }
 
     private void paintAnimatedHeart(Graphics2D g2, int width, int height) {
