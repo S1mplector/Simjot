@@ -16,7 +16,6 @@ import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
-import java.awt.BasicStroke;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.Font;
@@ -69,12 +68,12 @@ public class SettingsPanel extends JPanel {
     }
 
     private void buildSidebar(){
-        sectionModel.addElement(new SectionItem("General", "Behavior & startup", SectionIcon.GENERAL));
-        sectionModel.addElement(new SectionItem("Appearance", "Theme & workspace", SectionIcon.APPEARANCE));
-        sectionModel.addElement(new SectionItem("Sync", "iCloud & conflicts", SectionIcon.SYNC));
-        sectionModel.addElement(new SectionItem("Storage", "Files & backups", SectionIcon.STORAGE));
-        sectionModel.addElement(new SectionItem("Security", "Lock & encryption", SectionIcon.SECURITY));
-        sectionModel.addElement(new SectionItem("About", "Version & system", SectionIcon.ABOUT));
+        sectionModel.addElement(new SectionItem("General", "Behavior & startup"));
+        sectionModel.addElement(new SectionItem("Appearance", "Theme & workspace"));
+        sectionModel.addElement(new SectionItem("Sync", "iCloud & conflicts"));
+        sectionModel.addElement(new SectionItem("Storage", "Files & backups"));
+        sectionModel.addElement(new SectionItem("Security", "Lock & encryption"));
+        sectionModel.addElement(new SectionItem("About", "Version & system"));
 
         sectionList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         sectionList.setSelectedIndex(0);
@@ -252,20 +251,17 @@ public class SettingsPanel extends JPanel {
     // ---------- Page types ---------- //
 
     // --- Modern sidebar renderer ----
-    private record SectionItem(String title, String subtitle, SectionIcon icon) {}
-
-    private enum SectionIcon { GENERAL, APPEARANCE, SYNC, STORAGE, SECURITY, ABOUT }
+    private record SectionItem(String title, String subtitle) {}
 
     private static class SidebarCellRenderer extends JPanel implements ListCellRenderer<SectionItem>{
         private final JLabel title = new JLabel();
         private final JLabel subtitle = new JLabel();
         private boolean selected;
-        private SectionIcon icon;
         
         SidebarCellRenderer(){
             setLayout(new javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS));
             setOpaque(false);
-            setBorder(BorderFactory.createEmptyBorder(10, 49, 8, 8));
+            setBorder(BorderFactory.createEmptyBorder(10, 22, 8, 8));
             title.setFont(AeroTheme.defaultFont().deriveFont(Font.BOLD, 13f));
             subtitle.setFont(AeroTheme.defaultFont().deriveFont(10.5f));
             title.setAlignmentX(LEFT_ALIGNMENT);
@@ -275,7 +271,6 @@ public class SettingsPanel extends JPanel {
         }
         @Override public Component getListCellRendererComponent(JList<? extends SectionItem> list, SectionItem value,int idx,boolean sel,boolean focus){
             this.selected = sel;
-            this.icon = value.icon();
             title.setText(value.title());
             subtitle.setText(value.subtitle());
             title.setForeground(AeroTheme.TEXT_PRIMARY);
@@ -294,35 +289,7 @@ public class SettingsPanel extends JPanel {
                 g2.setColor(new Color(92, 126, 174));
                 g2.fillRoundRect(r.x, r.y + 9, 3, r.height - 18, 3, 3);
             }
-            paintIcon(g2, icon, 20, 17, selected ? new Color(61, 94, 143) : new Color(102, 113, 130));
             g2.dispose();
-        }
-
-        private static void paintIcon(Graphics2D g, SectionIcon icon, int x, int y, Color color) {
-            if (icon == null) return;
-            g.setColor(color);
-            g.setStroke(new BasicStroke(1.7f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-            switch (icon) {
-                case GENERAL -> {
-                    g.drawLine(x, y + 3, x + 18, y + 3); g.fillOval(x + 5, y, 6, 6);
-                    g.drawLine(x, y + 10, x + 18, y + 10); g.fillOval(x + 12, y + 7, 6, 6);
-                    g.drawLine(x, y + 17, x + 18, y + 17); g.fillOval(x + 2, y + 14, 6, 6);
-                }
-                case APPEARANCE -> {
-                    g.drawOval(x + 4, y + 4, 12, 12);
-                    for (int i = 0; i < 8; i++) {
-                        double a = i * Math.PI / 4; int x1 = x + 10 + (int)(9 * Math.cos(a)); int y1 = y + 10 + (int)(9 * Math.sin(a));
-                        int x2 = x + 10 + (int)(11 * Math.cos(a)); int y2 = y + 10 + (int)(11 * Math.sin(a)); g.drawLine(x1, y1, x2, y2);
-                    }
-                }
-                case SYNC -> {
-                    g.drawArc(x + 1, y + 1, 17, 15, 35, 190); g.drawLine(x + 1, y + 8, x + 1, y + 2); g.drawLine(x + 1, y + 2, x + 7, y + 2);
-                    g.drawArc(x + 1, y + 4, 17, 15, 215, 190); g.drawLine(x + 18, y + 12, x + 18, y + 18); g.drawLine(x + 18, y + 18, x + 12, y + 18);
-                }
-                case STORAGE -> { g.drawOval(x + 1, y + 1, 18, 6); g.drawArc(x + 1, y + 6, 18, 6, 180, 180); g.drawArc(x + 1, y + 12, 18, 6, 180, 180); g.drawLine(x + 1, y + 4, x + 1, y + 15); g.drawLine(x + 19, y + 4, x + 19, y + 15); }
-                case SECURITY -> { int[] xs = {x + 10, x + 18, x + 17, x + 10, x + 3, x + 2}; int[] ys = {y, y + 4, y + 13, y + 20, y + 13, y + 4}; g.drawPolygon(xs, ys, 6); g.drawLine(x + 7, y + 10, x + 9, y + 13); g.drawLine(x + 9, y + 13, x + 14, y + 7); }
-                case ABOUT -> { g.drawOval(x + 1, y + 1, 18, 18); g.fillOval(x + 9, y + 5, 2, 2); g.drawLine(x + 10, y + 10, x + 10, y + 15); }
-            }
         }
     }
 
