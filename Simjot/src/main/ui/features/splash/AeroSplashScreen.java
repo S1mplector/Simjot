@@ -64,7 +64,7 @@ public class AeroSplashScreen extends JWindow {
         JLabel icon = new JLabel();
         icon.setAlignmentY(Component.CENTER_ALIGNMENT);
         int size = Math.round(48 * manualScale);
-        String res = "img/icons/original/simjot.png";
+        String res = AppInfo.LOGO_RESOURCE;
         icon.setIcon(ImageIconRenderer.icon(res, size, false));
 
         title.setForeground(AeroTheme.TEXT_PRIMARY);

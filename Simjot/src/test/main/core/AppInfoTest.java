@@ -41,6 +41,13 @@ class AppInfoTest {
         void versionShouldNotBeNullOrEmpty() {
             assertNotNull(AppInfo.VERSION);
             assertFalse(AppInfo.VERSION.isEmpty());
+            assertEquals("0.7.4", AppInfo.VERSION);
+        }
+
+        @Test
+        @DisplayName("versioned logo should be bundled")
+        void versionedLogoShouldBeBundled() {
+            assertNotNull(AppInfo.class.getClassLoader().getResource(AppInfo.LOGO_RESOURCE));
         }
 
         @Test

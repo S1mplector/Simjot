@@ -21,7 +21,7 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 BUILD_DIR="$ROOT_DIR/build/linux-deb"
 RUNTIME_DIR="$BUILD_DIR/runtime"
 DIST_DIR="$ROOT_DIR/dist"
-ICON_PNG="$ROOT_DIR/src/main/resources/img/icons/original/simjot.png"
+ICON_PNG=""
 
 # ============================================================================
 # Helper Functions
@@ -105,6 +105,7 @@ APP_VERSION="$(get_app_version)"
 if [[ -z "$APP_VERSION" ]]; then
     APP_VERSION="$MVN_VERSION"
 fi
+ICON_PNG="$ROOT_DIR/src/main/resources/img/icons/original/simjot_v${APP_VERSION}.png"
 
 # Maintainer metadata for Debian
 if [[ -n "${SIMJOT_DEB_MAINTAINER:-}" ]]; then

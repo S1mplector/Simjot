@@ -26,6 +26,7 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 BUILD_DIR="$ROOT_DIR/build/macos-installer"
 ICONSET_DIR="$BUILD_DIR/AppIcon.iconset"
 CUSTOM_ICON_ICNS="$ROOT_DIR/src/main/resources/img/icons/original/simjot.icns"
+CUSTOM_ICON_PNG=""
 DIST_DIR="$ROOT_DIR/dist"
 MACOS_MIN_VERSION="${SIMJOT_MACOS_MIN_VERSION:-${MACOSX_DEPLOYMENT_TARGET:-11.0}}"
 
@@ -371,6 +372,7 @@ mkdir -p "$BUILD_DIR" "$ICONSET_DIR" "$DIST_DIR"
 
 # Get version from pom.xml
 VERSION="$(mvn -q -DforceStdout help:evaluate -Dexpression=project.version 2>/dev/null || echo "1.0.0")"
+CUSTOM_ICON_PNG="$ROOT_DIR/src/main/resources/img/icons/original/simjot_v${VERSION}.png"
 APP_VERSION_SAFE="$(sanitize_version_for_mac "$VERSION")"
 if [[ "$APP_VERSION_SAFE" != "$VERSION" ]]; then
     log_warn "Sanitizing app-version for macOS bundler: $VERSION -> $APP_VERSION_SAFE"
@@ -400,7 +402,23 @@ log_ok "JAR built: $SHADED_JAR"
 # ============================================================================
 log_info "Generating application icon..."
 
-if [[ -f "$CUSTOM_ICON_ICNS" ]]; then
+if [[ -f "$CUSTOM_ICON_PNG" ]]; then
+    rm -rf "$ICONSET_DIR"
+    mkdir -p "$ICONSET_DIR"
+    sips -z 16 16     "$CUSTOM_ICON_PNG" --out "$ICONSET_DIR/icon_16x16.png" >/dev/null
+    sips -z 32 32     "$CUSTOM_ICON_PNG" --out "$ICONSET_DIR/icon_16x16@2x.png" >/dev/null
+    sips -z 32 32     "$CUSTOM_ICON_PNG" --out "$ICONSET_DIR/icon_32x32.png" >/dev/null
+    sips -z 64 64     "$CUSTOM_ICON_PNG" --out "$ICONSET_DIR/icon_32x32@2x.png" >/dev/null
+    sips -z 128 128   "$CUSTOM_ICON_PNG" --out "$ICONSET_DIR/icon_128x128.png" >/dev/null
+    sips -z 256 256   "$CUSTOM_ICON_PNG" --out "$ICONSET_DIR/icon_128x128@2x.png" >/dev/null
+    sips -z 256 256   "$CUSTOM_ICON_PNG" --out "$ICONSET_DIR/icon_256x256.png" >/dev/null
+    sips -z 512 512   "$CUSTOM_ICON_PNG" --out "$ICONSET_DIR/icon_256x256@2x.png" >/dev/null
+    sips -z 512 512   "$CUSTOM_ICON_PNG" --out "$ICONSET_DIR/icon_512x512.png" >/dev/null
+    sips -z 1024 1024 "$CUSTOM_ICON_PNG" --out "$ICONSET_DIR/icon_512x512@2x.png" >/dev/null
+    ICNS_PATH="$BUILD_DIR/app.icns"
+    iconutil -c icns "$ICONSET_DIR" -o "$ICNS_PATH"
+    log_ok "Generated versioned icon: $ICNS_PATH"
+elif [[ -f "$CUSTOM_ICON_ICNS" ]]; then
     ICNS_PATH="$CUSTOM_ICON_ICNS"
     log_ok "Using bundled icon: $ICNS_PATH"
 else

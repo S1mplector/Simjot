@@ -55,6 +55,19 @@ typedef struct SimjotFileInfo {
     int32_t permissions;
 } SimjotFileInfo;
 
+static int64_t simjot_stat_mtime_ms(const struct stat* st) {
+    if (!st) return 0;
+#ifdef __APPLE__
+    return (int64_t)st->st_mtimespec.tv_sec * 1000
+            + (int64_t)st->st_mtimespec.tv_nsec / 1000000;
+#elif defined(__linux__)
+    return (int64_t)st->st_mtim.tv_sec * 1000
+            + (int64_t)st->st_mtim.tv_nsec / 1000000;
+#else
+    return (int64_t)st->st_mtime * 1000;
+#endif
+}
+
 /**
  * @brief Get file metadata
  */
@@ -66,7 +79,7 @@ int32_t simjot_fs_stat(const char* path, SimjotFileInfo* info) {
     
     memset(info, 0, sizeof(SimjotFileInfo));
     info->size = st.st_size;
-    info->modified_time = (int64_t)st.st_mtime * 1000;
+    info->modified_time = simjot_stat_mtime_ms(&st);
     info->is_directory = S_ISDIR(st.st_mode) ? 1 : 0;
     info->is_regular = S_ISREG(st.st_mode) ? 1 : 0;
     info->is_symlink = S_ISLNK(st.st_mode) ? 1 : 0;
@@ -611,7 +624,8 @@ int32_t simjot_fs_dirname(const char* path, char* output, int32_t output_len) {
  * @param include_hidden Whether to include hidden files (starting with .)
  * @param output Output buffer for results
  * @param output_len Size of output buffer
- * @return Number of bytes written, or -1 on error
+ * @return Number of bytes written, -2 when the output buffer is too small,
+ *         or -1 on error
  */
 int32_t simjot_fs_list_filtered(const char* dir_path, const char* extensions, 
                                  int32_t include_hidden, char* output, int32_t output_len) {
@@ -682,7 +696,7 @@ int32_t simjot_fs_list_filtered(const char* dir_path, const char* extensions,
         if (stat(full_path, &st) != 0) continue;
         
         char type = S_ISDIR(st.st_mode) ? 'd' : 'f';
-        int64_t mtime = (int64_t)st.st_mtime * 1000;
+        int64_t mtime = simjot_stat_mtime_ms(&st);
         int64_t size = st.st_size;
         
         /* Format: type|mtime|size|name\n */
@@ -690,8 +704,9 @@ int32_t simjot_fs_list_filtered(const char* dir_path, const char* extensions,
         int32_t needed = 1 + 1 + 20 + 1 + 20 + 1 + name_len + 1; /* type|mtime|size|name\n */
         
         if (written + needed >= output_len) {
-            /* Buffer full */
-            break;
+            closedir(dir);
+            output[0] = '\0';
+            return -2;
         }
         
         int32_t line_len = snprintf(output + written, output_len - written,

@@ -496,6 +496,20 @@ int main(void) {
             failures++;
         }
 
+        char tiny_filtered[8];
+        expect_int("simjot_fs_list_filtered resize signal",
+                   simjot_fs_list_filtered(dir_path, ".txt", 0,
+                           tiny_filtered, (int32_t)sizeof(tiny_filtered)), -2);
+        char filtered[512] = {0};
+        int32_t filtered_len = simjot_fs_list_filtered(
+                dir_path, ".txt", 0, filtered, (int32_t)sizeof(filtered));
+        if (filtered_len > 0 && strstr(filtered, "alpha.txt") != NULL) {
+            printf("[OK] simjot_fs_list_filtered complete result\n");
+        } else {
+            fprintf(stderr, "[FAIL] simjot_fs_list_filtered complete result\n");
+            failures++;
+        }
+
         uint8_t small_meta[4];
         int32_t meta_needed = simjot_list_files_meta(
             dir_path, ".txt", small_meta, (int32_t)sizeof(small_meta));

@@ -169,6 +169,7 @@ public class NotebookEntriesPanel extends JPanel {
     private final java.util.Map<File,Integer> moodValues = new java.util.HashMap<>();
     private final java.util.Map<File, LocalDate> entryDates = new java.util.HashMap<>();
     private final java.util.Map<File, Long> entryTimestamps = new java.util.HashMap<>();
+    private final java.util.Map<File, FileFingerprint> fileFingerprints = new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.Map<File, MetaSnapshot> metaCache = new java.util.HashMap<>();
     private final java.util.Map<File, PreviewSnapshot> previewCache = new java.util.HashMap<>();
     private final java.util.Map<File, int[]> moodTrendCache = new java.util.HashMap<>();
@@ -183,6 +184,7 @@ public class NotebookEntriesPanel extends JPanel {
     private int lazyAppendTargetRows = -1;
     private String lazySignature = "";
     private SwingWorker<Void, PreviewSnapshot> previewLoader;
+    private final EntryMetadataIndex metadataIndex;
     private volatile boolean disposed = false;
     private CardLayout centerCardLayout;
     private JPanel centerCardPanel;
@@ -195,7 +197,7 @@ public class NotebookEntriesPanel extends JPanel {
     // Debounced list rebuild to avoid frequent model churn on metadata updates
     private final javax.swing.Timer listUpdateDebounce = new javax.swing.Timer(120, e -> applyFilterSort());
     // Track which files have computed metadata and which are enqueued
-    private final java.util.Set<File> metaComputed = new java.util.HashSet<>();
+    private final java.util.Set<File> metaComputed = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final java.util.Set<File> metaQueued = new java.util.HashSet<>();
     private javax.swing.JScrollPane listScroll;
     private final javax.swing.Timer lazyAppendTimer = new javax.swing.Timer(LAZY_APPEND_TICK_MS, e -> {
@@ -307,6 +309,16 @@ public class NotebookEntriesPanel extends JPanel {
         FileMeta(File f, int wc, String title, int mood){ this.file=f; this.wc=wc; this.title=title; this.mood=mood; }
     }
 
+    private static final class FileFingerprint {
+        final long lastModified;
+        final long length;
+
+        FileFingerprint(long lastModified, long length) {
+            this.lastModified = lastModified;
+            this.length = length;
+        }
+    }
+
     private static class MetaSnapshot {
         final long lastModified;
         final long length;
@@ -322,6 +334,11 @@ public class NotebookEntriesPanel extends JPanel {
         }
         boolean isFresh(File f) {
             return f != null && f.lastModified() == lastModified && f.length() == length;
+        }
+        boolean isFresh(FileFingerprint fingerprint) {
+            return fingerprint != null
+                    && fingerprint.lastModified == lastModified
+                    && fingerprint.length == length;
         }
     }
 
@@ -340,6 +357,11 @@ public class NotebookEntriesPanel extends JPanel {
         }
         boolean isFresh(File f) {
             return f != null && f.lastModified() == lastModified && f.length() == length;
+        }
+        boolean isFresh(FileFingerprint fingerprint) {
+            return fingerprint != null
+                    && fingerprint.lastModified == lastModified
+                    && fingerprint.length == length;
         }
     }
 
@@ -1745,6 +1767,7 @@ public class NotebookEntriesPanel extends JPanel {
 
     public NotebookEntriesPanel(JournalApp app, NotebookInfo nb){
         this.app = app; this.nb = nb;
+        this.metadataIndex = openMetadataIndex(nb);
         setLayout(new BorderLayout());
         setBackground(Color.WHITE);
         this.viewMode = loadPersistedViewMode();
@@ -2024,6 +2047,7 @@ public class NotebookEntriesPanel extends JPanel {
         
         // Try native directory listing first for maximum performance
         File[] arr = null;
+        java.util.Map<File, FileFingerprint> listedFingerprints = new java.util.HashMap<>();
         String nativeResult = main.infrastructure.ffi.NativeAccess.fsListFiltered(
             folder.getAbsolutePath(), extString, false);
         
@@ -2035,7 +2059,12 @@ public class NotebookEntriesPanel extends JPanel {
                 String[] parts = line.split("\\|", 4);
                 if (parts.length >= 4 && "f".equals(parts[0])) {
                     // Only include files, not directories
-                    files.add(new File(folder, parts[3]));
+                    File file = new File(folder, parts[3]);
+                    files.add(file);
+                    try {
+                        listedFingerprints.put(file, new FileFingerprint(
+                                Long.parseLong(parts[1]), Long.parseLong(parts[2])));
+                    } catch (NumberFormatException ignored) {}
                 }
             }
             arr = files.toArray(new File[0]);
@@ -2077,6 +2106,14 @@ public class NotebookEntriesPanel extends JPanel {
         }
         if (arr != null) {
             allFiles = new ArrayList<>(Arrays.asList(arr));
+            fileFingerprints.clear();
+            for (File file : allFiles) {
+                FileFingerprint fingerprint = listedFingerprints.get(file);
+                if (fingerprint == null) {
+                    fingerprint = new FileFingerprint(file.lastModified(), file.length());
+                }
+                fileFingerprints.put(file, fingerprint);
+            }
             java.util.Set<File> current = new java.util.HashSet<>(allFiles);
             // Prune caches for removed files but preserve known titles to avoid flicker
             titles.keySet().retainAll(current);
@@ -2095,8 +2132,33 @@ public class NotebookEntriesPanel extends JPanel {
             // Seed provisional values for new files
             java.util.Map<File, MetaSnapshot> refreshedCache = new java.util.HashMap<>();
             for (File f : allFiles) {
+                FileFingerprint fingerprint = fileFingerprints.get(f);
+                EntryMetadataIndex.Record indexed = fingerprint == null ? null
+                        : metadataIndex.findFresh(f.getName(), fingerprint.lastModified, fingerprint.length);
+                if (indexed != null) {
+                    titles.put(f, indexed.title);
+                    wordCounts.put(f, indexed.wordCount);
+                    moodValues.put(f, indexed.mood);
+                    encryptedFlags.put(f, indexed.encrypted);
+                    entryTimestamps.put(f, indexed.sortTimestamp > 0
+                            ? indexed.sortTimestamp : entrySortTimestamp(f));
+                    entryDates.put(f, resolveEntryDate(entryTimestamps.get(f)));
+                    metaComputed.add(f);
+                    MetaSnapshot restored = new MetaSnapshot(
+                            indexed.lastModified, indexed.length, indexed.wordCount,
+                            indexed.title, indexed.mood);
+                    refreshedCache.put(f, restored);
+                    if (indexed.previewValid) {
+                        previewCache.put(f, new PreviewSnapshot(
+                                f, indexed.lastModified, indexed.length,
+                                indexed.title, indexed.snippet));
+                    } else {
+                        previewCache.remove(f);
+                    }
+                    continue;
+                }
                 MetaSnapshot snap = metaCache.get(f);
-                if (snap != null && snap.isFresh(f)) {
+                if (snap != null && snap.isFresh(fingerprint)) {
                     titles.put(f, snap.title);
                     wordCounts.put(f, snap.wordCount);
                     moodValues.put(f, snap.mood);
@@ -2118,6 +2180,9 @@ public class NotebookEntriesPanel extends JPanel {
                 if (!entryDates.containsKey(f)) entryDates.put(f, resolveEntryDate(entryTimestamps.get(f)));
             }
             pruneFavoriteEntriesToCurrentFiles();
+            java.util.Set<String> currentNames = new java.util.HashSet<>();
+            for (File file : allFiles) currentNames.add(file.getName());
+            if (metadataIndex.retainFiles(currentNames)) metadataIndex.saveAsync();
             metaCache.clear();
             metaCache.putAll(refreshedCache);
             lastOrderedFiles = java.util.Collections.emptyList();
@@ -2133,6 +2198,7 @@ public class NotebookEntriesPanel extends JPanel {
             moodValues.clear();
             entryDates.clear();
             entryTimestamps.clear();
+            fileFingerprints.clear();
             metaComputed.clear();
             metaQueued.clear();
             metaCache.clear();
@@ -2176,7 +2242,8 @@ public class NotebookEntriesPanel extends JPanel {
             }
             // Apply date filter if set
             if (filterStartDate != null || filterEndDate != null) {
-                java.time.LocalDate fileDate = java.time.Instant.ofEpochMilli(f.lastModified())
+                FileFingerprint fingerprint = fingerprintFor(f);
+                java.time.LocalDate fileDate = java.time.Instant.ofEpochMilli(fingerprint.lastModified)
                     .atZone(java.time.ZoneId.systemDefault()).toLocalDate();
                 if (filterStartDate != null && fileDate.isBefore(filterStartDate)) continue;
                 if (filterEndDate != null && fileDate.isAfter(filterEndDate)) continue;
@@ -3124,6 +3191,7 @@ public class NotebookEntriesPanel extends JPanel {
             }
         } catch (Throwable ignored) {}
         previewLoader = null;
+        metadataIndex.saveAsync();
         
         // Clear all cached data to free memory
         synchronized (metaQueued) { metaQueued.clear(); }
@@ -3131,6 +3199,7 @@ public class NotebookEntriesPanel extends JPanel {
         metaCache.clear();
         wordCounts.clear();
         titles.clear();
+        fileFingerprints.clear();
         allFiles.clear();
         lastOrderedFiles = java.util.Collections.emptyList();
         reorderAnimProgress.clear();
@@ -3183,6 +3252,12 @@ public class NotebookEntriesPanel extends JPanel {
                     try {
                         WatchKey key = watchService.take();
                         for (WatchEvent<?> event : key.pollEvents()) {
+                            Object context = event.context();
+                            if (context instanceof Path changed
+                                    && changed.getFileName() != null
+                                    && changed.getFileName().toString().startsWith(EntryMetadataIndex.FILE_NAME)) {
+                                continue;
+                            }
                             // Debounce via EDT timer to coalesce rapid saves/changes
                             SwingUtilities.invokeLater(() -> {
                                 try { watchDebounce.restart(); } catch (Throwable ignored2) {}
@@ -3230,7 +3305,7 @@ public class NotebookEntriesPanel extends JPanel {
             for (int i = first; i <= last && i < model.size(); i++) {
                 EntryRow row = model.get(i);
                 if (row != null && !row.isHeader() && row.file != null) {
-                    visible.add(row.file);
+                    if (!metaComputed.contains(row.file)) visible.add(row.file);
                 }
             }
             if (!visible.isEmpty()) {
@@ -3248,6 +3323,9 @@ public class NotebookEntriesPanel extends JPanel {
             metaLoader.cancel(true);
         }
         java.util.LinkedHashSet<File> order = new java.util.LinkedHashSet<>(preferredFirst);
+        // Finish the rest of the notebook in the background so the first pass
+        // builds a complete persistent index; visible rows remain first.
+        order.addAll(allFiles);
         metaLoader = new SwingWorker<>() {
             @Override protected Void doInBackground() {
                 java.util.ArrayList<FileMeta> batch = new java.util.ArrayList<>(META_PUBLISH_BATCH_SIZE);
@@ -3283,13 +3361,15 @@ public class NotebookEntriesPanel extends JPanel {
                     wordCounts.put(m.file, m.wc);
                     moodValues.put(m.file, m.mood);
                     metaComputed.add(m.file);
+                    FileFingerprint fingerprint = fingerprintFor(m.file);
                     metaCache.put(m.file, new MetaSnapshot(
-                            m.file.lastModified(),
-                            m.file.length(),
+                            fingerprint.lastModified,
+                            fingerprint.length,
                             m.wc,
                             m.title,
                             m.mood
                     ));
+                    persistMetadataIndexRecord(m.file);
                     changedFiles.add(m.file);
                 }
                 if (changedFiles.isEmpty()) return;
@@ -3301,6 +3381,14 @@ public class NotebookEntriesPanel extends JPanel {
                     update();
                 }
             }
+            @Override protected void done() {
+                synchronized (metaQueued) {
+                    for (File file : order) {
+                        if (!metaComputed.contains(file)) metaQueued.remove(file);
+                    }
+                }
+                metadataIndex.saveAsync();
+            }
         };
         metaLoader.execute();
     }
@@ -3310,6 +3398,42 @@ public class NotebookEntriesPanel extends JPanel {
         if (sortIdx >= 2) return true;
         String q = searchField.getText();
         return q != null && !q.isBlank();
+    }
+
+    private FileFingerprint fingerprintFor(File file) {
+        if (file == null) return new FileFingerprint(0L, 0L);
+        FileFingerprint fingerprint = fileFingerprints.get(file);
+        if (fingerprint != null) return fingerprint;
+        fingerprint = new FileFingerprint(file.lastModified(), file.length());
+        fileFingerprints.put(file, fingerprint);
+        return fingerprint;
+    }
+
+    private static EntryMetadataIndex openMetadataIndex(NotebookInfo notebook) {
+        File folder = notebook != null ? notebook.getFolder() : null;
+        try { MacSecurityBookmarkStore.ensureAccess(folder); } catch (Throwable ignored) {}
+        return EntryMetadataIndex.open(folder);
+    }
+
+    private void persistMetadataIndexRecord(File file) {
+        if (file == null) return;
+        FileFingerprint fingerprint = fingerprintFor(file);
+        MetaSnapshot meta = metaCache.get(file);
+        if (meta == null || !meta.isFresh(fingerprint)) return;
+        PreviewSnapshot preview = previewCache.get(file);
+        boolean previewValid = preview != null && preview.isFresh(fingerprint);
+        boolean encrypted = encryptedFlags.computeIfAbsent(file, EncryptionManager::isEncrypted);
+        metadataIndex.put(new EntryMetadataIndex.Record(
+                file.getName(),
+                fingerprint.lastModified,
+                fingerprint.length,
+                entrySortTimestampCached(file),
+                meta.wordCount,
+                meta.mood,
+                encrypted,
+                previewValid,
+                meta.title,
+                previewValid ? preview.snippet : ""));
     }
 
     // --- Helpers ---
@@ -3437,7 +3561,7 @@ public class NotebookEntriesPanel extends JPanel {
                 EntryRow row = model.get(i);
                 if (row != null && !row.isHeader() && row.file != null) {
                     PreviewSnapshot snap = previewCache.get(row.file);
-                    if (snap == null || !snap.isFresh(row.file)) {
+                    if (snap == null || !snap.isFresh(fingerprintFor(row.file))) {
                         visible.add(row.file);
                     }
                 }
@@ -3462,7 +3586,7 @@ public class NotebookEntriesPanel extends JPanel {
                     if (isCancelled()) break;
                     if (f == null || !f.exists()) continue;
                     PreviewSnapshot snap = previewCache.get(f);
-                    if (snap != null && snap.isFresh(f)) continue;
+                    if (snap != null && snap.isFresh(fingerprintFor(f))) continue;
                     PreviewSnapshot computed = buildPreviewSnapshot(f);
                     if (computed != null) publish(computed);
                     if (isCancelled()) break;
@@ -3474,9 +3598,13 @@ public class NotebookEntriesPanel extends JPanel {
                 for (PreviewSnapshot snap : chunks) {
                     if (snap == null || snap.file == null) continue;
                     previewCache.put(snap.file, snap);
+                    persistMetadataIndexRecord(snap.file);
                     changedFiles.add(snap.file);
                 }
                 repaintFileRows(changedFiles, 12);
+            }
+            @Override protected void done() {
+                metadataIndex.saveAsync();
             }
         };
         previewLoader.execute();
@@ -3486,7 +3614,9 @@ public class NotebookEntriesPanel extends JPanel {
         if (f == null || !f.exists()) return null;
         String title = titles.getOrDefault(f, f.getName());
         if (EncryptionManager.isEncrypted(f)) {
-            return new PreviewSnapshot(f, f.lastModified(), f.length(), title, "Encrypted entry.");
+            FileFingerprint fingerprint = fingerprintFor(f);
+            return new PreviewSnapshot(
+                    f, fingerprint.lastModified, fingerprint.length, title, "Encrypted entry.");
         }
         String snippet = "";
         try {
@@ -3495,7 +3625,8 @@ public class NotebookEntriesPanel extends JPanel {
         } catch (IOException ignored) {
             snippet = "";
         }
-        return new PreviewSnapshot(f, f.lastModified(), f.length(), title, snippet);
+        FileFingerprint fingerprint = fingerprintFor(f);
+        return new PreviewSnapshot(f, fingerprint.lastModified, fingerprint.length, title, snippet);
     }
 
     private static String buildPreviewSnippet(byte[] raw, String name) throws IOException {
