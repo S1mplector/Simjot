@@ -18,6 +18,7 @@ import java.awt.Composite;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
+import java.awt.FontMetrics;
 import java.awt.GradientPaint;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
@@ -82,6 +83,7 @@ import javax.swing.JPanel;
 import javax.swing.JScrollBar;
 import javax.swing.JScrollPane;
 import javax.swing.JTextField;
+import javax.swing.JViewport;
 import javax.swing.ListCellRenderer;
 import javax.swing.ListSelectionModel;
 import javax.swing.SwingUtilities;
@@ -125,10 +127,11 @@ public class NotebookEntriesPanel extends JPanel {
     private static final int LAZY_INITIAL_ROWS = 36;
     private static final int LAZY_PAGE_ROWS = 30;
     private static final int LAZY_PREFETCH_ROWS = 10;
-    private static final int LAZY_APPEND_STEP_ROWS = 8;
+    private static final int LAZY_APPEND_STEP_ROWS = LAZY_PAGE_ROWS;
     private static final int LAZY_APPEND_TICK_MS = 20;
     private static final int META_PUBLISH_BATCH_SIZE = 6;
     private static final int FAST_ANIM_TICK_MS = 24;
+    private static final int FAST_SCROLL_SETTLE_MS = 140;
     private static final String CENTER_CARD_LIST = "list";
     private static final String CENTER_CARD_CALENDAR = "calendar";
     private static final String VIEW_MODE_PREF_KEY_PREFIX = "entries.view.mode.";
@@ -278,11 +281,17 @@ public class NotebookEntriesPanel extends JPanel {
     private int hoverIndex = -1;
     private File hoverFile = null;
     private int selectedGlowIndex = -1;
-    private final javax.swing.Timer listScrollSettledTimer = new javax.swing.Timer(120, e -> {
+    private final javax.swing.Timer listScrollSettledTimer = new javax.swing.Timer(FAST_SCROLL_SETTLE_MS, e -> {
         try {
-            if (Boolean.TRUE.equals(list.getClientProperty("fastScrollActive"))) {
+            boolean wasFastScrolling = Boolean.TRUE.equals(list.getClientProperty("fastScrollActive"));
+            if (wasFastScrolling) {
                 list.putClientProperty("fastScrollActive", Boolean.FALSE);
                 list.repaint();
+            }
+            if (!disposed && viewMode != EntryViewMode.CALENDAR) {
+                ensureLazyRowsForViewport();
+                ensureMetaForVisibleRange();
+                ensurePreviewForVisibleRange();
             }
         } catch (Throwable ignored) {}
     });
@@ -368,6 +377,7 @@ public class NotebookEntriesPanel extends JPanel {
         private boolean fastScrolling = false;
         private boolean encrypted = false;
         private boolean favorite = false;
+        private String fastTitle = "";
         private final DateDividerRenderer divider = new DateDividerRenderer();
         private static final int SNIPPET_CACHE_MAX = 768;
         private static final int TIME_CACHE_MAX = 1024;
@@ -559,6 +569,30 @@ public class NotebookEntriesPanel extends JPanel {
                 divider.setLabel(value.label);
                 return divider;
             }
+            File file = value != null ? value.file : null;
+            fastScrolling = Boolean.TRUE.equals(list.getClientProperty("fastScrollActive"));
+            if (fastScrolling) {
+                @SuppressWarnings("unchecked") Map<File,String> fastTitles =
+                        (Map<File,String>) list.getClientProperty("titles");
+                @SuppressWarnings("unchecked") Map<File, Boolean> fastEncrypted =
+                        (Map<File, Boolean>) list.getClientProperty("encryptedFlags");
+                @SuppressWarnings("unchecked") Map<File, Boolean> fastFavorites =
+                        (Map<File, Boolean>) list.getClientProperty("favoriteFlags");
+                String fallback = file != null ? file.getName() : "";
+                int dotIdx = fallback.lastIndexOf('.');
+                if (dotIdx > 0) fallback = fallback.substring(0, dotIdx);
+                String cachedTitle = file != null && fastTitles != null ? fastTitles.get(file) : null;
+                fastTitle = cachedTitle == null || cachedTitle.isBlank() ? fallback : cachedTitle;
+                Object accentObj = list.getClientProperty("notebookAccent");
+                accent = accentObj instanceof Color c ? c : new Color(88, 133, 255);
+                favorite = file != null && fastFavorites != null && Boolean.TRUE.equals(fastFavorites.get(file));
+                encrypted = file != null && fastEncrypted != null && Boolean.TRUE.equals(fastEncrypted.get(file));
+                selected = isSelected;
+                hovered = false;
+                reorderGlow = 0f;
+                deleteProgress = 0f;
+                return this;
+            }
             // Title will be set externally via putClientProperty on the list for this renderer
             @SuppressWarnings("unchecked") Map<File,String> titles = (Map<File,String>) list.getClientProperty("titles");
             @SuppressWarnings("unchecked") Map<File,Integer> wordCounts = (Map<File,Integer>) list.getClientProperty("wordCounts");
@@ -572,7 +606,6 @@ public class NotebookEntriesPanel extends JPanel {
                     ? ""
                     : list.getClientProperty("searchQuery"));
             String token = firstQueryToken(searchQuery);
-            File file = value != null ? value.file : null;
             Object accentObj = list.getClientProperty("notebookAccent");
             accent = accentObj instanceof Color c ? c : new Color(88, 133, 255);
             String fallback = file != null ? file.getName() : "";
@@ -598,7 +631,6 @@ public class NotebookEntriesPanel extends JPanel {
                     encrypted = EncryptionManager.isEncrypted(file);
                 }
             }
-            fastScrolling = Boolean.TRUE.equals(list.getClientProperty("fastScrollActive"));
             Object hoverObj = list.getClientProperty("hoverIndex");
             int hoverIdx = hoverObj instanceof Integer ? (Integer) hoverObj : -1;
             hovered = (hoverIdx == index);
@@ -646,6 +678,84 @@ public class NotebookEntriesPanel extends JPanel {
             setPreferredSize(new Dimension(1, HEIGHT_COMFORT));
             this.selected = isSelected;
             return this;
+        }
+
+        @Override
+        public void paint(Graphics g) {
+            if (fastScrolling) {
+                paintFastScroll(g);
+                return;
+            }
+            super.paint(g);
+        }
+
+        private void paintFastScroll(Graphics g) {
+            Graphics2D g2 = (Graphics2D) g.create();
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0) {
+                g2.dispose();
+                return;
+            }
+
+            // Scrolling deliberately uses a flat, allocation-light card. The
+            // full HTML/texture/glass renderer is restored after the viewport
+            // has been still for FAST_SCROLL_SETTLE_MS.
+            g2.setColor(selected ? selectedBg : cardBg);
+            g2.fillRoundRect(4, 3, Math.max(0, w - 8), Math.max(0, h - 6), 12, 12);
+            g2.setColor(selected ? NotebookPersonalization.withAlpha(accent, 150) : cardBorder);
+            g2.drawRoundRect(4, 3, Math.max(0, w - 8), Math.max(0, h - 6), 12, 12);
+            if (selected) {
+                g2.setColor(accent);
+                g2.fillRoundRect(5, 10, 4, Math.max(1, h - 20), 4, 4);
+            }
+
+            int textX = encrypted ? 42 : 22;
+            g2.setFont(title.getFont());
+            FontMetrics fm = g2.getFontMetrics();
+            int reservedRight = favorite ? 62 : 28;
+            String visibleTitle = elideFastTitle(fastTitle, fm, Math.max(24, w - textX - reservedRight));
+            g2.setColor(title.getForeground());
+            int baseline = Math.max(fm.getAscent() + 8, (h + fm.getAscent() - fm.getDescent()) / 2);
+            g2.drawString(visibleTitle, textX, baseline);
+
+            if (encrypted) {
+                int x = 22;
+                int y = Math.max(8, baseline - 13);
+                g2.setColor(new Color(60, 66, 78));
+                g2.drawArc(x + 1, y - 5, 8, 10, 0, 180);
+                g2.fillRoundRect(x, y, 11, 9, 2, 2);
+            }
+            if (favorite) {
+                int x = Math.max(12, w - 38);
+                int y = Math.max(8, (h - 22) / 2);
+                g2.setColor(new Color(216, 48, 60));
+                g2.fillRoundRect(x, y, 13, 18, 3, 3);
+                g2.setColor(selected ? selectedBg : cardBg);
+                int[] xs = {x + 2, x + 6, x + 11};
+                int[] ys = {y + 14, y + 10, y + 14};
+                g2.fillPolygon(xs, ys, 3);
+            }
+            g2.dispose();
+        }
+
+        private static String elideFastTitle(String value, FontMetrics fm, int maxWidth) {
+            String text = value == null ? "" : value;
+            if (text.isEmpty() || fm.stringWidth(text) <= maxWidth) return text;
+            String suffix = "...";
+            int suffixWidth = fm.stringWidth(suffix);
+            if (suffixWidth >= maxWidth) return suffix;
+            int low = 0;
+            int high = text.length();
+            while (low < high) {
+                int mid = (low + high + 1) >>> 1;
+                if (fm.stringWidth(text.substring(0, mid)) + suffixWidth <= maxWidth) {
+                    low = mid;
+                } else {
+                    high = mid - 1;
+                }
+            }
+            return text.substring(0, low).trim() + suffix;
         }
 
         private static EntryViewMode resolveViewMode(JList<? extends EntryRow> list) {
@@ -1749,6 +1859,10 @@ public class NotebookEntriesPanel extends JPanel {
             updateStaticSelectionGlowState();
         });
         listScroll = new JScrollPane(list);
+        listScroll.getViewport().setScrollMode(JViewport.BLIT_SCROLL_MODE);
+        listScroll.addMouseWheelListener(e -> {
+            if (viewMode != EntryViewMode.CALENDAR) markEntryListScrolling();
+        });
         try {
             JScrollBar vbar = listScroll.getVerticalScrollBar();
             vbar.setUI(new ModernScrollBarUI());
@@ -1774,10 +1888,6 @@ public class NotebookEntriesPanel extends JPanel {
                 if (viewMode == EntryViewMode.CALENDAR) return;
                 markEntryListScrolling();
                 ensureLazyRowsForViewport();
-                if (!e.getValueIsAdjusting()) {
-                    ensureMetaForVisibleRange();
-                    ensurePreviewForVisibleRange();
-                }
             });
         } catch (Throwable t) {
             logWarn("Failed to attach scroll listener", t);
@@ -2287,15 +2397,26 @@ public class NotebookEntriesPanel extends JPanel {
         if (fullRows == null || fullRows.isEmpty()) return;
         int bounded = Math.max(0, Math.min(targetCount, fullRows.size()));
         if (bounded <= loadedRows) return;
-        java.util.Set<File> changed = updateModelWithMinimalChanges(fullRows.subList(0, bounded));
+        int start = loadedRows;
+        if (model.size() == start) {
+            // fullRows is an immutable logical prefix during lazy loading, so
+            // append the suffix in one model event instead of rescanning and
+            // diffing every already-loaded row on each timer tick.
+            java.util.List<EntryRow> appended = new ArrayList<>(fullRows.subList(start, bounded));
+            model.addAll(appended);
+            for (int i = 0; i < appended.size(); i++) {
+                EntryRow row = appended.get(i);
+                if (row != null && !row.isHeader() && row.file != null) {
+                    rowIndexByFile.put(row.file, start + i);
+                }
+            }
+        } else {
+            // Defensive fallback for a concurrent filter/sort model change.
+            updateModelWithMinimalChanges(fullRows.subList(0, bounded));
+            rebuildRowIndexCache();
+        }
         loadedRows = bounded;
         if (lazyAppendTargetRows < loadedRows) lazyAppendTargetRows = loadedRows;
-        rebuildRowIndexCache();
-        if (!changed.isEmpty()) {
-            bumpReorderAnimation(changed);
-        }
-        ensureMetaForVisibleRange();
-        ensurePreviewForVisibleRange();
     }
 
     private void rebuildRowIndexCache() {

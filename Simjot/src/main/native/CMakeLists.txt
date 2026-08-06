@@ -121,4 +121,11 @@ if(SIMJOT_NATIVE_BUILD_TOOLS)
 
     set_target_properties(profiler_cli PROPERTIES OUTPUT_NAME "simjot_profiler")
     simjot_enable_sanitizers(profiler_cli)
+
+    add_executable(image_pipeline_bench tests/image_pipeline_bench.c)
+    target_link_libraries(image_pipeline_bench PRIVATE simjot_native)
+    target_include_directories(image_pipeline_bench PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    simjot_set_local_rpath(image_pipeline_bench)
+    set_target_properties(image_pipeline_bench PROPERTIES OUTPUT_NAME "simjot_image_bench")
+    simjot_enable_sanitizers(image_pipeline_bench)
 endif()

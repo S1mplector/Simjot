@@ -44,6 +44,19 @@ java --enable-preview -jar target/Simjot-*.jar
 
 For native acceleration, build the C/C++ library with `./compile-native.sh` and use `./run.sh`.
 
+### Native image performance probe
+
+The release build includes a repeatable benchmark for the image scaling and
+blur paths used by wallpapers, editor backgrounds, icons, and pasted images:
+
+```bash
+./compile-native.sh --release
+./Simjot/src/main/native/build/simjot_image_bench 40
+```
+
+Compare results only on the same machine and build configuration. The final
+checksum should remain unchanged when optimizing the pipeline.
+
 ### 2. IDE Build
 
 1. Import the `Simjot/` directory as a Maven project
