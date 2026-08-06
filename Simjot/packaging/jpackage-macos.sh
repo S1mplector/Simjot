@@ -52,15 +52,13 @@ jlink --add-modules "$MODULES" \
       --strip-debug --no-header-files --no-man-pages --compress=2 \
       --output "$RUNTIME_DIR"
 
-# Prefer bundled .icns icon; fallback to generating from PNG if needed.
+# Prefer the versioned PNG so release artwork cannot lag behind the app version.
 ICON_ICNS_SRC="src/main/resources/img/icons/original/simjot.icns"
-ICON_PNG="src/main/resources/img/icons/original/simjot.png"
+ICON_PNG="src/main/resources/img/icons/original/simjot_v${VERSION}.png"
 ICON_ICNS="packaging/app.icns"
 ICON_FLAG=()
 
-if [[ -f "$ICON_ICNS_SRC" ]]; then
-  ICON_FLAG=(--icon "$ICON_ICNS_SRC")
-elif [[ -f "$ICON_PNG" ]]; then
+if [[ -f "$ICON_PNG" ]]; then
   echo "Converting $ICON_PNG to $ICON_ICNS..."
   ICONSET_DIR="packaging/app.iconset"
   rm -rf "$ICONSET_DIR"
@@ -86,6 +84,8 @@ elif [[ -f "$ICON_PNG" ]]; then
   if [[ -f "$ICON_ICNS" ]]; then
     ICON_FLAG=(--icon "$ICON_ICNS")
   fi
+elif [[ -f "$ICON_ICNS_SRC" ]]; then
+  ICON_FLAG=(--icon "$ICON_ICNS_SRC")
 fi
 
 # Create DMG with jpackage

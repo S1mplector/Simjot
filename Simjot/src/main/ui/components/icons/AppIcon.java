@@ -26,6 +26,7 @@ import java.awt.geom.RoundRectangle2D;
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.List;
+import main.core.AppInfo;
 
 /**
  * Utility class for generating vector-rendered application icons.
@@ -37,7 +38,8 @@ public final class AppIcon {
 
     /**
      * Create a list of images at multiple sizes suitable for JFrame.setIconImages().
-     * Tries to load simjot.png first, then Streamline icons, then falls back to programmatic rendering.
+     * Tries to load the current versioned Simjot logo first, then Streamline icons,
+     * then falls back to programmatic rendering.
      */
     public static List<Image> generateIconImages() {
         int[] sizes = new int[] {16, 24, 32, 48, 64, 128, 256};
@@ -73,15 +75,15 @@ public final class AppIcon {
     }
     
     /**
-     * Load the simjot.png icon from resources.
+     * Load the current versioned Simjot logo from resources.
      */
     private static Image loadPngIcon() {
         try {
             // Try multiple paths for the icon
             String[] paths = {
-                "Simjot/img/icons/original/simjot.png",
-                "img/icons/original/simjot.png",
-                "/img/icons/original/simjot.png",
+                "Simjot/" + AppInfo.LOGO_RESOURCE,
+                AppInfo.LOGO_RESOURCE,
+                "/" + AppInfo.LOGO_RESOURCE,
                 "Simjot/img/icons/simjot.png",
                 "img/icons/simjot.png",
                 "/img/icons/simjot.png"

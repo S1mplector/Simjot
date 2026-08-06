@@ -183,6 +183,37 @@ int main(void) {
     }
     expect_int("simjot_simd_sum_i32", simjot_simd_sum_i32(nums, 10), 55);
 
+    /* Image operations must preserve packed ARGB channel order across the
+     * platform-specific Accelerate path and the portable fallback. */
+    uint32_t scale_src[] = {
+        0xff102030u, 0x80406080u,
+        0x40112233u, 0xffabcdefu
+    };
+    uint32_t scale_dst[4] = {0};
+    expect_int("simjot_image_scale(identity)",
+               simjot_image_scale(scale_src, 2, 2, scale_dst, 2, 2, 2), 1);
+    for (int i = 0; i < 4; i++) {
+        char name[64];
+        snprintf(name, sizeof(name), "simjot_image_scale ARGB pixel %d", i);
+        expect_int(name, scale_dst[i], scale_src[i]);
+    }
+
+    uint32_t uniform_blur[25];
+    for (int i = 0; i < 25; i++) uniform_blur[i] = 0x7f2468acu;
+    expect_int("simjot_image_blur(uniform)",
+               simjot_image_blur(uniform_blur, 5, 5, 2), 1);
+    for (int i = 0; i < 25; i++) {
+        if (uniform_blur[i] != 0x7f2468acu) {
+            fprintf(stderr, "[FAIL] simjot_image_blur uniform pixel %d: got %08x\n",
+                    i, uniform_blur[i]);
+            failures++;
+            break;
+        }
+    }
+    if (uniform_blur[0] == 0x7f2468acu) {
+        printf("[OK] simjot_image_blur preserves uniform ARGB\n");
+    }
+
     expect_int("simjot_text_sentence_count(empty)",
                simjot_text_sentence_count(""), 0);
     expect_int("simjot_text_sentence_count(no punctuation)",
@@ -462,6 +493,20 @@ int main(void) {
             }
         } else {
             fprintf(stderr, "[FAIL] simjot_list_dir_size: %d\n", size);
+            failures++;
+        }
+
+        char tiny_filtered[8];
+        expect_int("simjot_fs_list_filtered resize signal",
+                   simjot_fs_list_filtered(dir_path, ".txt", 0,
+                           tiny_filtered, (int32_t)sizeof(tiny_filtered)), -2);
+        char filtered[512] = {0};
+        int32_t filtered_len = simjot_fs_list_filtered(
+                dir_path, ".txt", 0, filtered, (int32_t)sizeof(filtered));
+        if (filtered_len > 0 && strstr(filtered, "alpha.txt") != NULL) {
+            printf("[OK] simjot_fs_list_filtered complete result\n");
+        } else {
+            fprintf(stderr, "[FAIL] simjot_fs_list_filtered complete result\n");
             failures++;
         }
 

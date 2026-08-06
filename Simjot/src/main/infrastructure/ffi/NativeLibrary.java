@@ -3549,23 +3549,34 @@ public final class NativeLibrary implements AutoCloseable {
      */
     public String fsListFiltered(String dirPath, String extensions, boolean includeHidden) {
         if (dirPath == null) return null;
+        final int maxCapacity = 64 * 1024 * 1024;
+        int entryEstimate = fsCountEntries(dirPath, includeHidden);
+        long estimatedBytes = entryEstimate > 0 ? ((long) entryEstimate + 8L) * 320L : 64L * 1024L;
+        int initialCapacity = (int) Math.min(maxCapacity, Math.max(64L * 1024L, estimatedBytes));
         try (Arena tempArena = Arena.ofConfined()) {
             MemorySegment cPath = tempArena.allocateFrom(dirPath);
             MemorySegment cExts = (extensions != null) ? tempArena.allocateFrom(extensions) : MemorySegment.NULL;
-            MemorySegment outBuf = tempArena.allocate(65536); // 64KB buffer
-            
             MethodHandle handle = optionalHandle("simjot_fs_list_filtered",
                 FunctionDescriptor.of(ValueLayout.JAVA_INT, 
                     ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, 
                     ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
             if (handle == null) return null;
-            
-            int written = (int) handle.invokeExact(cPath, cExts, includeHidden ? 1 : 0, outBuf, 65536);
-            if (written <= 0) return null;
-            
-            byte[] bytes = new byte[written];
-            outBuf.asByteBuffer().get(bytes);
-            return new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+
+            int capacity = initialCapacity;
+            while (capacity <= maxCapacity) {
+                MemorySegment outBuf = tempArena.allocate(capacity);
+                int written = (int) handle.invokeExact(
+                        cPath, cExts, includeHidden ? 1 : 0, outBuf, capacity);
+                if (written == -2) {
+                    capacity *= 2;
+                    continue;
+                }
+                if (written <= 0) return null;
+                byte[] bytes = new byte[written];
+                outBuf.asByteBuffer().get(bytes);
+                return new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+            }
+            return null;
         } catch (Throwable t) {
             return null;
         }
